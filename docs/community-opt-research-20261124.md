@@ -111,6 +111,26 @@
 
 ---
 
+## 五点五、质量中性、与现有技术不冲突的补充项（2026-11-24 追加）
+
+判定标准：**不改权重精度、不改采样数学、不跳步**；与 EasyCache / int8 convrot / `--fast-disk` 正交。
+
+| 序 | 项 | 预期 | 代价 | 现状核查 |
+|---|---|---|---|---|
+| 1 | **电源方案从 Silent 改性能档** | 笔记本上常是最大单一变量（10~20%） | 风扇噪音、发热 | 本机当前是 `Silent`（`powercfg /getactivescheme` 实测），电池状态 AC 供电 |
+| 2 | **Windows Defender 排除模型与输出目录** | 每次 stage 12GB 权重都要过实时扫描 | 需管理员；降低该目录的勒索防护 | `Get-MpPreference` 的 ExclusionPath 为空（实测） |
+| 3 | **预览方式** `auto` → `taesd` 或关预览 | 每步省一次 latent 解码 | 看不到逐步骤进度 | 当前 `--preview-method auto` |
+| 4 | `--vram-headroom` / `--disable-nvml-pressure` / `--cache-ram` | 减少与桌面争抢导致的反复卸载 | 需要扫描对照 | 三个都没在正式配置里调过 |
+| 5 | **清理 `ComfyUI\output\klock\` 中转文件** | 1184 个文件，目录遍历与磁盘压力 | 按前缀 + 时间窗精确删 | 已记录未清 |
+| 6 | **提示词编码缓存 + 模型预热** | 同提示词抽卡跳过 4B LLM 与 TE 编码；切模型后首次生成不再冷启 | 要改 `comfy_bridge.py` | 未做 |
+| 7 | **ZImage-Triton 的 INT8 OFF 模式** | 纯 Triton 融合核，作者标「best quality」，约 1.08x | 仅覆盖 Z-Image | 需装节点 |
+| 8 | `--mmap-torch-files` / `--disable-mmap` 对照 | 首次加载 | 需实测 | 未测 |
+| 9 | 进程优先级 + 关闭 Game Mode | 减少后台抢占 | 全局设置 | 未做 |
+
+**数值边界项（严格说不是「零质量变化」，单列）**：SageAttention（近似注意力）、`--fp16-intermediates`（节点间张量 fp32→fp16）、`VAEComputeDtype` 用 fp16/bf16 解码、NVIDIA 驱动的「CUDA - Sysmem Fallback Policy」设为 Prefer No Sysmem Fallback（避免静默降级到系统内存，代价是 OOM 更早出现）。
+
+---
+
 ## 六、来源清单
 
 - ComfyUI changelog：https://docs.comfy.org/changelog
