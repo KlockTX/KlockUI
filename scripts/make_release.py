@@ -49,6 +49,7 @@ DEV_ONLY = {
     "docs/seedvr2-research.md",  # 低显存扩散超分调研
     "docs/community-lora-research-20261122.md",  # 社区 LoRA 调研
     "docs/community-opt-research-20261124.md",  # 社区优化技术栈调研
+    "docs/krea2-bf16-feasibility-20261125.md",  # Krea2 完整版可行性判定
 }
 # 整个目录排除：scripts/ 里是打包工具和开发自检，运行时一个都用不到。
 DEV_ONLY_DIRS = ("scripts/",)
