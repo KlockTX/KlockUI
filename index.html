@@ -20,7 +20,7 @@
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/assets/klockui.ico" sizes="any">
 <link rel="stylesheet" href="/vendor/mdui.css">
-<link rel="stylesheet" href="/assets/app.css?v=20261227chain">
+<link rel="stylesheet" href="/assets/app.css?v=20261228multipass">
 </head>
 <body data-mode="txt2img">
 <a class="skip-link" href="#promptCard">跳到画面描述</a>
@@ -373,6 +373,18 @@
             </div>
           </div>
           <span class="side-quick-note" id="batchNote">8GB · 建议 1–2 张</span>
+        </div>
+        <div class="spec-row" id="roundsPicker">
+          <div class="side-inline">
+            <span>轮次</span>
+            <mdui-select id="roundsSelect" variant="outlined" value="1" aria-label="多轮采样轮次">
+              <mdui-menu-item value="1">1 轮</mdui-menu-item>
+              <mdui-menu-item value="2">2 轮</mdui-menu-item>
+              <mdui-menu-item value="3">3 轮</mdui-menu-item>
+              <mdui-menu-item value="4">4 轮</mdui-menu-item>
+            </mdui-select>
+          </div>
+          <span class="side-quick-note" id="roundsNote">连续多轮不同种子采样，取消保留已完成</span>
         </div>
         <input type="hidden" id="batch" value="1">
 
@@ -1198,11 +1210,11 @@
 </mdui-dialog>
 
 <script src="/vendor/mdui.global.js"></script>
-<script src="/assets/artists.js?v=20261227chain"></script>
-<script src="/assets/characters.js?v=20261227chain"></script>
-<script src="/assets/characters-normal.js?v=20261227chain"></script>
-<script src="/assets/data.js?v=20261227chain"></script>
-<script src="/assets/ui.js?v=20261227chain"></script>
-<script src="/assets/app.js?v=20261227chain"></script>
+<script src="/assets/artists.js?v=20261228multipass"></script>
+<script src="/assets/characters.js?v=20261228multipass"></script>
+<script src="/assets/characters-normal.js?v=20261228multipass"></script>
+<script src="/assets/data.js?v=20261228multipass"></script>
+<script src="/assets/ui.js?v=20261228multipass"></script>
+<script src="/assets/app.js?v=20261228multipass"></script>
 </body>
 </html>

@@ -306,6 +306,7 @@
     engineHint: $("#engineHint"), clipSkip: $("#clipSkip"), clipHelper: $("#clipHelper"), vae: $("#vae"), vaeHelper: $("#vaeHelper"),
     batch: $("#batch"), batchPicker: $("#batchPicker"), batchBtn: $("#batchBtn"), batchMenu: $("#batchMenu"),
     batchLabel: $("#batchLabel"), batchNote: $("#batchNote"),
+    roundsSelect: $("#roundsSelect"), roundsNote: $("#roundsNote"),
     hires: $("#hires"), hiresOptions: $("#hiresOptions"), hrScale: $("#hrScale"),
     hrUpscaler: $("#hrUpscaler"), hrUpscalerHelper: $("#hrUpscalerHelper"),
     hrDenoise: $("#hrDenoise"), hrOut: $("#hrOut"), hrWarn: $("#hrWarn"),
@@ -5815,6 +5816,7 @@
       seed: Number(el.seed.value),
       seedLocked: Boolean(el.seedLock.checked),
       batch: Number(el.batch.value),
+      rounds: Math.max(1, Math.min(4, Number(el.roundsSelect?.value) || 1)),
       hires: Boolean(el.hires.checked),
       hrScale: Number(el.hrScale.value),
       hrUpscaler: String(el.hrUpscaler.value || DEFAULT_UPSCALER),
@@ -9821,6 +9823,7 @@
       seed: validSeed,
       batch_size: 1,
       n_iter: cfg.batch,
+      ...(cfg.rounds > 1 ? { rounds: cfg.rounds } : {}),
       send_images: true,
       save_images: true,
       override_settings: overrideSettings
@@ -10362,6 +10365,13 @@
       if (Array.isArray(info.degradations) && info.degradations.length) {
         snack(`本次降级：${info.degradations.join("；")}`);
       }
+      if (Array.isArray(info.retries) && info.retries.length) {
+        snack(`第 ${info.retries.map((n) => Number(n) + 1).join("、")} 张触发条带重抽${info.retry_ok ? `，成功修复 ${info.retry_ok} 张` : ""}`);
+      }
+      const badFlags = Array.isArray(info.quality_flags)
+        ? info.quality_flags.map((f, i) => (Array.isArray(f) && f.length ? `${i + 1}(${f.join(",")})` : "")).filter(Boolean)
+        : [];
+      if (badFlags.length) snack(`画质异常标记：${badFlags.join("；")}`, { bad: true });
       const seeds = Array.isArray(info.all_seeds) ? info.all_seeds : (info.seed != null ? [info.seed] : []);
       const finals = finalDimensions(request.cfg);
       // 多图时 Forge 可能把拼图放在最前面；拼图不是单张作品，按实际生成数从末尾截取。
@@ -10411,7 +10421,7 @@
       el.etaText.textContent = elapsed.toFixed(1) + " 秒";
       el.batchText.textContent = interrupted
         ? "已停止 · 中途结果已保留"
-        : (images.length > 1 ? `本批 ${images.length} 张` : "");
+        : (images.length > 1 ? `本批 ${images.length} 张${Number(info.rounds) > 1 ? ` · ${info.rounds} 轮` : ""}` : "");
       snack(interrupted
         ? `已停止 · 保留中途结果 ${elapsed.toFixed(1)} 秒`
         : `完成 · ${images.length > 1 ? images.length + " 张 · " : ""}${elapsed.toFixed(1)} 秒`);

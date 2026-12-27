@@ -1640,6 +1640,35 @@ def _fragmentation_score(data):
         return 0.0
 
 
+def _quality_flags(data):
+    """通用异常标记：纯黑/纯白/近零方差/严重过曝。只标记，不重试也不删图。
+
+    条带伪影由 _fragmentation_score 单独判（可同 seed 重抽）；这里覆盖另一类
+    偶发坏图，让择优视图能解释为什么某张被排在后面。
+    """
+    try:
+        import io
+        from PIL import Image, ImageStat
+        img = Image.open(io.BytesIO(data)).convert("RGB").resize((128, 128))
+        gray = img.convert("L")
+        stat = ImageStat.Stat(gray)
+        mean = stat.mean[0]
+        std = stat.stddev[0]
+        flags = []
+        if mean < 3:
+            flags.append("near_black")
+        elif mean > 252:
+            flags.append("near_white")
+        if std < 2:
+            flags.append("flat")
+        hist = gray.histogram()
+        if sum(hist[250:]) / (128 * 128) > 0.98:
+            flags.append("overexposed")
+        return flags
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def generate(endpoint, payload, timeout=None):
     """A1111 兼容出图入口：返回 {images:[base64], info:json, parameters:{}}。"""
     if not _ping():
@@ -1669,9 +1698,13 @@ def generate(endpoint, payload, timeout=None):
     except (TypeError, ValueError):
         seed_raw = -1
     count = max(1, min(12, int(payload.get("n_iter") or 1)))
+    try:
+        rounds = max(1, min(4, int(payload.get("rounds") or 1)))
+    except (TypeError, ValueError):
+        rounds = 1
     with _STATE_LOCK:
         global _JOB_COUNT
-        _JOB_COUNT = count
+        _JOB_COUNT = count * rounds
     base_seed = seed_raw if seed_raw >= 0 else random.randint(1, 2 ** 31 - 1)
     uploaded = None
     if endpoint == "img2img" and payload.get("init_images"):
@@ -1731,7 +1764,6 @@ def generate(endpoint, payload, timeout=None):
     hr_mode, _method = _hr_mode(payload.get("hr_upscaler")) if enable_hr else ("-", "")
     hr_label = str(payload.get("hr_upscaler") or "Lanczos") if enable_hr else "-"
     limit = timeout or _timeout_for(payload, arch)
-    images, seeds, infotexts, fragmented = [], [], [], []
     base_w, base_h, hr_w, hr_h, _multiple = _hr_dimensions(payload, arch)
     width, height = (hr_w, hr_h) if enable_hr else (base_w, base_h)
     hr_steps_actual = _hr_steps_for(payload, arch) if hr_active else 0
@@ -1763,41 +1795,67 @@ def generate(endpoint, payload, timeout=None):
                               control_cfg.get("end", 1.0))
         return g
 
-    for index in range(count):
-        with _STATE_LOCK:
-            global _JOB_INDEX
-            _JOB_INDEX = index
-        seed = (base_seed + index) & 0x7FFFFFFF
-        graph = _compose(seed)
-        produced = _submit_and_collect(graph, timeout=limit,
-                                       expected_steps=int(payload.get("steps") or 20))
-        for data in produced:
-            # 兜底：极少数情况下解码会把 Flux2 latent 的 2×2 patch 拆错，
-            # 出一张被切成条带的废图。标记出来让前端提示重抽，别让它进图库。
+    images, seeds, infotexts, fragmented = [], [], [], []
+    retries, retry_ok, quality_flags, round_seeds = [], 0, [], []
+    rounds_done, interrupted = 0, False
+    expected_steps = int(payload.get("steps") or 20)
+    prompt_clean = LORA_RE.sub("", str(payload.get("prompt") or "")).strip()
+    negative_clean = str(payload.get("negative_prompt") or "")
+
+    for rnd in range(rounds):
+        round_seeds.append([])
+        for index in range(count):
+            global_index = rnd * count + index
+            with _STATE_LOCK:
+                global _JOB_INDEX
+                _JOB_INDEX = global_index
+            seed = (base_seed + global_index) & 0x7FFFFFFF
+            try:
+                produced = _submit_and_collect(_compose(seed), timeout=limit,
+                                               expected_steps=expected_steps)
+            except Exception as exc:
+                # 多轮中途被取消时保留已完成张数，不丢前面几轮（E3）。
+                if rounds > 1 and images:
+                    log.warning("rounds stopped at round %d image %d: %s", rnd + 1, index + 1, exc)
+                    interrupted = True
+                    degradations.append("多轮采样在第 %d 轮中断，已保留前 %d 张" % (rnd + 1, len(images)))
+                    break
+                raise
+            if not produced:
+                continue
+            data = produced[0]
+            pos = len(images)
+            flags = _quality_flags(data)
+            rerolled = False
             if _fragmentation_score(data) > 3.2:
-                fragmented.append(len(images))
+                # 条带偶发：逐张立即同 seed 重抽 1 次，不拖到整批结束。
+                retries.append(pos)
+                try:
+                    retry = _submit_and_collect(_compose(seed), timeout=limit,
+                                                expected_steps=expected_steps)
+                    if retry and _fragmentation_score(retry[0]) <= 3.2:
+                        data = retry[0]
+                        flags = _quality_flags(data)
+                        rerolled = True
+                        retry_ok += 1
+                        log.info("fragmented image %d re-rolled once", pos + 1)
+                    else:
+                        fragmented.append(pos)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("fragmented retry failed for image %d: %s", pos + 1, exc)
+                    fragmented.append(pos)
             images.append(base64.b64encode(data).decode("ascii"))
             seeds.append(seed)
-            infotexts.append(_infotext(
-                LORA_RE.sub("", str(payload.get("prompt") or "")).strip(),
-                str(payload.get("negative_prompt") or ""),
-                payload, model, seed, width, height, arch, hr_label))
+            round_seeds[rnd].append(seed)
+            quality_flags.append(flags)
+            infotexts.append(_infotext(prompt_clean, negative_clean,
+                                       payload, model, seed, width, height, arch, hr_label)
+                             + (", re-rolled" if rerolled else ""))
+        rounds_done = rnd + 1
+        if interrupted:
+            break
     if not images:
         raise EngineError("ComfyUI 未返回图片")
-
-    # 条带伪影是偶发的（同种子重跑通常就正常），直接原地换掉，用户无感。
-    for bad in list(fragmented):
-        try:
-            retry = _submit_and_collect(_compose(seeds[bad]), timeout=limit,
-                                        expected_steps=int(payload.get("steps") or 20))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("fragmented retry failed: %s", exc)
-            continue
-        if retry and _fragmentation_score(retry[0]) <= 3.2:
-            images[bad] = base64.b64encode(retry[0]).decode("ascii")
-            infotexts[bad] = infotexts[bad] + ", re-rolled"
-            fragmented.remove(bad)
-            log.info("fragmented image %d re-rolled once", bad + 1)
 
     if _never_oom(payload):
         # 勾了 NeverOOM 就按「保底优先」处理：整批跑完把显存缓存还给系统。
@@ -1845,6 +1903,9 @@ def generate(endpoint, payload, timeout=None):
         "hr_w": hr_w if enable_hr else width,
         "hr_h": hr_h if enable_hr else height,
         "second_pass_seed": _second_pass_seed(payload, seeds[0]) if hr_active else None,
+        "rounds": rounds, "rounds_done": rounds_done, "round_seeds": round_seeds,
+        "retries": retries, "retry_ok": retry_ok,
+        "quality_flags": quality_flags, "interrupted": interrupted,
     }
     return {"images": images, "info": json.dumps(info, ensure_ascii=False), "parameters": {}}
 
