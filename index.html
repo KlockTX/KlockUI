@@ -20,7 +20,7 @@
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/assets/klockui.ico" sizes="any">
 <link rel="stylesheet" href="/vendor/mdui.css">
-<link rel="stylesheet" href="/assets/app.css?v=20261228multipass">
+<link rel="stylesheet" href="/assets/app.css?v=20261228p3c">
 </head>
 <body data-mode="txt2img">
 <a class="skip-link" href="#promptCard">跳到画面描述</a>
@@ -1100,7 +1100,7 @@
 
 <mdui-dialog id="chainDialog" class="large-dialog chain-dialog" close-on-esc close-on-overlay-click>
   <span slot="headline">MOSS → Krea2 双模二采</span>
-  <span slot="description">自动构图与角色选配只出草稿，确认后 MOSS 出构图、WD14+4B 反推、Krea2 精修；两阶段可独立重抽。</span>
+  <span slot="description">自动构图与角色选配只出草稿，确认后 MOSS 出构图、WD14+4B 反推、Krea2 精修；两阶段可独立重抽，重抽精修复用反推缓存。</span>
   <div class="chain-body">
     <label class="chain-label" for="chainIdea">画面想法</label>
     <textarea id="chainIdea" class="chain-textarea" rows="3" spellcheck="false" placeholder="一句话描述你想画的画面…"></textarea>
@@ -1109,10 +1109,20 @@
       <button class="text-link" id="chainRunBtn" type="button">开始双模二采</button>
       <button class="text-link" id="chainReroll1Btn" type="button" disabled>重抽构图</button>
       <button class="text-link" id="chainReroll2Btn" type="button" disabled>重抽精修</button>
+      <button class="text-link" id="chainRepromptBtn" type="button" disabled>重推改写</button>
+      <button class="text-link is-primary" id="chainConfirmBtn" type="button" hidden>确认并精修</button>
+    </div>
+    <div class="chain-params">
+      <label class="chain-label">构图候选 <input id="chainCandidates" type="number" min="1" max="3" step="1" value="1" aria-label="构图候选数"></label>
+      <label class="chain-label">MOSS 步数 <input id="chainS1Steps" type="number" min="8" max="50" step="1" value="25" aria-label="MOSS 步数"></label>
+      <label class="chain-label">MOSS CFG <input id="chainS1Cfg" type="number" min="1" max="6" step="0.1" value="2.5" aria-label="MOSS CFG"></label>
+      <label class="chain-label">精修步数 <input id="chainS2Steps" type="number" min="4" max="20" step="1" value="8" aria-label="Krea2 精修步数"></label>
+      <label class="chain-label">精修重绘 <input id="chainS2Denoise" type="number" min="0.1" max="0.8" step="0.05" value="0.45" aria-label="Krea2 精修重绘幅度"></label>
     </div>
     <label class="chain-label" for="chainBoxDraft">布局草稿（可编辑，@box x0,y0,x1,y1 | 描述）</label>
     <textarea id="chainBoxDraft" class="chain-textarea chain-mono" rows="4" spellcheck="false" placeholder="点「自动构图 + 选角」生成，或直接手填 @box 行"></textarea>
     <div class="chain-chars" id="chainChars" hidden></div>
+    <div class="chain-candidates" id="chainCandidatesList" hidden></div>
     <div class="chain-progress" id="chainProgress" hidden>
       <mdui-linear-progress id="chainProgressBar" max="100"></mdui-linear-progress>
       <span id="chainStatus"></span>
@@ -1226,11 +1236,11 @@
 </mdui-dialog>
 
 <script src="/vendor/mdui.global.js"></script>
-<script src="/assets/artists.js?v=20261228multipass"></script>
-<script src="/assets/characters.js?v=20261228multipass"></script>
-<script src="/assets/characters-normal.js?v=20261228multipass"></script>
-<script src="/assets/data.js?v=20261228multipass"></script>
-<script src="/assets/ui.js?v=20261228multipass"></script>
-<script src="/assets/app.js?v=20261228multipass"></script>
+<script src="/assets/artists.js?v=20261228p3c"></script>
+<script src="/assets/characters.js?v=20261228p3c"></script>
+<script src="/assets/characters-normal.js?v=20261228p3c"></script>
+<script src="/assets/data.js?v=20261228p3c"></script>
+<script src="/assets/ui.js?v=20261228p3c"></script>
+<script src="/assets/app.js?v=20261228p3c"></script>
 </body>
 </html>

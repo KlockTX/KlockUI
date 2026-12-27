@@ -96,6 +96,7 @@ HISTORY_MAX = 60
 # 缓存目录（历史、缩略图、导出）。支持改路径，方便多实例并存或做干净演示环境。
 CACHE_DIR = os.environ.get("KLOCK_CACHE_DIR") or os.path.join(ROOT, ".cache")
 HISTORY_FILE = os.path.join(CACHE_DIR, "history.json")
+CHAIN_STATE_FILE = os.path.join(CACHE_DIR, "chain-state.json")
 JOBS = {}
 JOB_QUEUE = []
 JOBS_LOCK = threading.Lock()
@@ -5758,6 +5759,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/local/gallery/info":
             self._gallery_info()
             return
+        if path == "/local/chain/state":
+            self._chain_state_get()
+            return
         if path == "/local/progress/stream":
             self._progress_stream()
             return
@@ -5840,6 +5844,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/local/chain/reverse":
             self._chain_reverse_http()
+            return
+        if path == "/local/chain/state":
+            self._chain_state_post()
             return
         if path == "/api/prompt/expand":
             self._prompt_ai()
@@ -6878,6 +6885,42 @@ class Handler(BaseHTTPRequestHandler):
                    "application/json; charset=utf-8")
 
     # ---- 链式工作流：自动构图 / 标签反推改写（CPU 4B，不占显存）
+    def _chain_state_get(self):
+        """恢复链式弹窗状态（仅元数据，不含 base64 图像）。"""
+        try:
+            with open(CHAIN_STATE_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        self._send(200, json.dumps({"state": data}, ensure_ascii=False).encode("utf-8"))
+
+    def _chain_state_post(self):
+        """保存链式弹窗状态；只接受可 JSON 化的元数据，拒绝内嵌图像。"""
+        data = self._read_chain_json(max_bytes=512 * 1024)
+        if data is None:
+            return
+        state = data.get("state")
+        if not isinstance(state, dict):
+            self._send(400, '{"detail":"state 必须是对象"}'.encode("utf-8"))
+            return
+        raw = json.dumps(state, ensure_ascii=False)
+        if "data:image" in raw or len(raw.encode("utf-8")) > 256 * 1024:
+            self._send(400, '{"detail":"链式状态不能包含图片数据"}'.encode("utf-8"))
+            return
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp = CHAIN_STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(raw)
+            os.replace(tmp, CHAIN_STATE_FILE)
+        except OSError as exc:
+            log.warning("chain state save failed: %s", exc)
+            self._send(500, json.dumps({"detail": "状态保存失败：%s" % exc}, ensure_ascii=False).encode("utf-8"))
+            return
+        self._send(200, b'{"ok":true}')
+
     def _read_chain_json(self, max_bytes=2 * 1024 * 1024):
         if not self._origin_ok():
             self._send(403, b'{"detail":"Forbidden"}')

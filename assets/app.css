@@ -3964,6 +3964,22 @@ mdui-menu-item:not(:defined) {
 .chain-chars { font-size: var(--fs-xs); color: rgb(var(--mdui-color-primary)); }
 .chain-progress { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-xs); color: rgb(var(--mdui-color-on-surface-variant)); }
 .chain-progress[hidden], .chain-chars[hidden] { display: none !important; }
+.chain-params { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
+.chain-params input {
+  width: 62px; padding: 2px 5px; margin-left: 4px;
+  border: 1px solid var(--app-outline); border-radius: var(--r-xs, 6px);
+  background: rgb(var(--mdui-color-surface-container-lowest));
+  color: rgb(var(--mdui-color-on-surface)); font-size: var(--fs-xs);
+}
+.chain-candidates { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.chain-candidates button {
+  width: 96px; padding: 4px; cursor: pointer;
+  border: 2px solid transparent; border-radius: var(--r-xs, 6px);
+  background: rgb(var(--mdui-color-surface-container-low));
+  color: rgb(var(--mdui-color-on-surface)); font-size: var(--fs-micro);
+}
+.chain-candidates button.is-picked { border-color: rgb(var(--mdui-color-primary)); }
+.chain-candidates img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: contain; }
 .chain-previews { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
 .chain-previews figure { margin: 0; text-align: center; }
 .chain-previews img {

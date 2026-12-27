@@ -437,6 +437,10 @@
     chainStatus: $("#chainStatus"), chainStage1Img: $("#chainStage1Img"),
     chainStage2Img: $("#chainStage2Img"), chainStage1Meta: $("#chainStage1Meta"),
     chainStage2Meta: $("#chainStage2Meta"), chainNote: $("#chainNote"), closeChain: $("#closeChain"),
+    chainRepromptBtn: $("#chainRepromptBtn"), chainConfirmBtn: $("#chainConfirmBtn"),
+    chainCandidates: $("#chainCandidates"), chainS1Steps: $("#chainS1Steps"),
+    chainS1Cfg: $("#chainS1Cfg"), chainS2Steps: $("#chainS2Steps"),
+    chainS2Denoise: $("#chainS2Denoise"), chainCandidatesList: $("#chainCandidatesList"),
     openRank: $("#openRank"), rankDialog: $("#rankDialog"), rankSummary: $("#rankSummary"),
     rankList: $("#rankList"), rankMultiPassBtn: $("#rankMultiPassBtn"),
     rankDenoiseInput: $("#rankDenoiseInput"), closeRank: $("#closeRank")
@@ -513,7 +517,10 @@
     vaeOptions: [],
     upscalerOptions: [],
     interrogating: false,
-    chain: { running: false, planning: false, boxes: [], characters: [], degradations: [], stage1: null, stage2: null },
+    chain: {
+      running: false, planning: false, boxes: [], characters: [], degradations: [],
+      stage1: null, stage2: null, reverseCache: null, candidates: [], awaitingConfirm: false
+    },
     lastBatch: { items: [], info: {} },
     rank: { selected: 0, running: false },
     translateEnabled: true,
@@ -3678,6 +3685,101 @@
   const CHAIN_STAGE1_STEPS = 25;
   const CHAIN_STAGE2_DENOISE = 0.45;
 
+  function chainParams() {
+    const num = (node, fallback, lo, hi) => {
+      const v = Number(node?.value);
+      return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+    };
+    return {
+      candidates: Math.round(num(el.chainCandidates, 1, 1, 3)),
+      s1Steps: Math.round(num(el.chainS1Steps, CHAIN_STAGE1_STEPS, 8, 50)),
+      s1Cfg: num(el.chainS1Cfg, 2.5, 1, 6),
+      s2Steps: Math.round(num(el.chainS2Steps, 8, 4, 20)),
+      s2Denoise: num(el.chainS2Denoise, CHAIN_STAGE2_DENOISE, 0.1, 0.8)
+    };
+  }
+
+  function chainImageDigest(b64) {
+    const s = String(b64 || "");
+    let h = 0;
+    for (let i = 0; i < s.length; i += 97) h = ((h * 31) + s.charCodeAt(i)) | 0;
+    return s.length + "-" + h;
+  }
+
+  function chainReverseKey(stage1) {
+    return [stage1.seed, stage1.width, stage1.height, chainImageDigest(stage1.b64)].join("|");
+  }
+
+  function chainSaveState() {
+    const p = chainParams();
+    const payload = {
+      idea: el.chainIdea?.value || "", boxDraft: el.chainBoxDraft?.value || "",
+      boxes: state.chain.boxes, characters: state.chain.characters,
+      params: p,
+      reverseCache: state.chain.reverseCache,
+      stage1: state.chain.stage1 ? {
+        seed: state.chain.stage1.seed, prompt: state.chain.stage1.prompt,
+        boxLines: state.chain.stage1.boxLines, width: state.chain.stage1.width,
+        height: state.chain.stage1.height,
+        path: state.chain.stage1.item?.galleryPath || state.chain.stage1.path || "",
+        info: state.chain.stage1.info
+      } : null,
+      stage2: state.chain.stage2 ? {
+        seed: state.chain.stage2.seed, prompt: state.chain.stage2.prompt,
+        path: state.chain.stage2.item?.galleryPath || state.chain.stage2.path || "",
+        info: state.chain.stage2.info
+      } : null
+    };
+    fetch("/local/chain/state", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: payload })
+    }).catch(() => {});
+  }
+
+  async function chainRestoreState(token = state.chain.restoreSeq || 0) {
+    const fresh = () => token === (state.chain.restoreSeq || 0);
+    const initial = state.chain.restoreInitial || {};
+    const untouched = (key) => el[key] && el[key].value === initial[key];
+    try {
+      const res = await fetch("/local/chain/state", { cache: "no-store" });
+      if (!res.ok || !fresh()) return;
+      const data = await res.json().catch(() => ({}));
+      const s = data.state;
+      if (!s || typeof s !== "object" || !fresh()) return;
+      if (el.chainIdea && s.idea && untouched("chainIdea")) el.chainIdea.value = s.idea;
+      if (el.chainBoxDraft && s.boxDraft && untouched("chainBoxDraft")) el.chainBoxDraft.value = s.boxDraft;
+      state.chain.boxes = Array.isArray(s.boxes) ? s.boxes : [];
+      state.chain.characters = Array.isArray(s.characters) ? s.characters : [];
+      if (el.chainChars) {
+        el.chainChars.hidden = !state.chain.characters.length;
+        el.chainChars.textContent = state.chain.characters.length
+          ? "角色选配：" + state.chain.characters.join("、") : "";
+      }
+      const p = s.params || {};
+      if (el.chainCandidates && p.candidates && untouched("chainCandidates")) el.chainCandidates.value = p.candidates;
+      if (el.chainS1Steps && p.s1Steps && untouched("chainS1Steps")) el.chainS1Steps.value = p.s1Steps;
+      if (el.chainS1Cfg && p.s1Cfg && untouched("chainS1Cfg")) el.chainS1Cfg.value = p.s1Cfg;
+      if (el.chainS2Steps && p.s2Steps && untouched("chainS2Steps")) el.chainS2Steps.value = p.s2Steps;
+      if (el.chainS2Denoise && p.s2Denoise && untouched("chainS2Denoise")) el.chainS2Denoise.value = p.s2Denoise;
+      state.chain.reverseCache = s.reverseCache || null;
+      if (s.stage1?.path) {
+        const url = galleryFileUrl({ path: s.stage1.path });
+        let b64 = "";
+        try { b64 = await blobToBase64(await (await fetch(url)).blob()); } catch { b64 = ""; }
+        if (!fresh()) return;
+        state.chain.stage1 = { ...s.stage1, b64, url };
+        if (el.chainStage1Img) { el.chainStage1Img.src = url; el.chainStage1Img.hidden = false; }
+        if (el.chainStage1Meta) el.chainStage1Meta.textContent = `构图稿（MOSS · seed ${s.stage1.seed}）`;
+      }
+      if (s.stage2?.path) {
+        const url = galleryFileUrl({ path: s.stage2.path });
+        if (el.chainStage2Img) { el.chainStage2Img.src = url; el.chainStage2Img.hidden = false; }
+        if (el.chainStage2Meta) el.chainStage2Meta.textContent = `精修稿（Krea2 · seed ${s.stage2.seed}）`;
+        state.chain.stage2 = { ...s.stage2, url };
+      }
+    } catch { /* 状态文件损坏时按空状态继续，不阻塞弹窗 */ }
+  }
+
   function chainModelFor(arch) {
     const models = Array.isArray(state.models) ? state.models : [];
     const ofArch = models.filter((m) => profileForModel(m.value).arch === arch);
@@ -3759,63 +3861,77 @@
     const boxDraft = el.chainBoxDraft.value.trim();
     const prompt = boxDraft && !idea.includes(boxDraft) ? `${idea}\n${boxDraft}` : (idea || boxDraft);
     if (!prompt) throw new Error("先写画面想法或布局草稿");
+    const p = chainParams();
     const payload = {
       prompt, negative_prompt: "",
-      steps: CHAIN_STAGE1_STEPS, cfg_scale: 2.5,
+      steps: p.s1Steps, cfg_scale: p.s1Cfg,
       width, height, sampler_name: "ER SDE", scheduler: "Simple",
       seed, batch_size: 1, n_iter: 1, send_images: true, save_images: true,
       override_settings: { sd_model_checkpoint: moss }
     };
     const out = await chainGenerateStage("txt2img", payload, "MOSS 构图和布局");
+    out.info.chain = { stage: 1, arch: "moss", parent_seed: null };
     const item = chainRecord(out.b64, out.seed, "txt2img",
       { steps: payload.steps, cfg: payload.cfg_scale, width, height, denoise: 0 }, out.info, out.record);
     addHistory([item]);
     state.chain.stage1 = {
       b64: out.b64, seed: out.seed, prompt, boxLines: boxDraft.split("\n").filter((l) => l.includes("@box")),
-      width, height, info: out.info
+      width, height, info: out.info, item
     };
     if (el.chainStage1Img) { el.chainStage1Img.src = item.url; el.chainStage1Img.hidden = false; }
     if (el.chainStage1Meta) el.chainStage1Meta.textContent = `构图稿（MOSS · seed ${out.seed}）`;
     return state.chain.stage1;
   }
 
-  async function chainRunStage2(seed) {
+  async function chainRunStage2(seed, { forceReverse = false } = {}) {
     const stage1 = state.chain.stage1;
     if (!stage1) throw new Error("先完成 MOSS 构图稿");
     const krea = chainModelFor("krea");
     if (!krea) throw new Error("没有可用的 Krea2 底模");
-    chainSetStatus("WD14 + 4B 反推改写…", 20);
-    let rev;
-    try {
-      const res = await fetch("/local/chain/reverse", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image: "data:image/png;base64," + stage1.b64,
-          idea: el.chainIdea.value.trim(), box_lines: stage1.boxLines })
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
-      rev = body;
-    } catch (err) {
-      logChainFallback("反推失败，改用原想法：" + (err?.message || "未知错误"));
-      rev = { prompt: el.chainIdea.value.trim() || stage1.prompt, degraded: true };
+    const p = chainParams();
+    const key = chainReverseKey(stage1);
+    const cacheHit = !forceReverse && state.chain.reverseCache?.key === key;
+    let rev = null;
+    if (cacheHit) {
+      chainSetStatus("复用上次反推改写…", 20);
+      rev = state.chain.reverseCache.result;
+      chainNoteText("复用反推缓存（约省 25s）");
+    } else {
+      chainSetStatus("WD14 + 4B 反推改写…", 20);
+      try {
+        const res = await fetch("/local/chain/reverse", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: "data:image/png;base64," + stage1.b64,
+            idea: el.chainIdea.value.trim(), box_lines: stage1.boxLines })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        rev = body;
+      } catch (err) {
+        logChainFallback("反推失败，改用原想法：" + (err?.message || "未知错误"));
+        rev = { prompt: el.chainIdea.value.trim() || stage1.prompt, degraded: true };
+      }
+      state.chain.reverseCache = { key, result: rev };
     }
     if (rev.degraded) logChainFallback("反推降级为标签/原文，未生成完整改写段落");
     const payload = {
       prompt: rev.prompt, negative_prompt: "",
-      steps: 8, cfg_scale: 1.0,
+      steps: p.s2Steps, cfg_scale: 1.0,
       width: stage1.width, height: stage1.height,
       sampler_name: "Euler", scheduler: "Simple",
-      denoising_strength: CHAIN_STAGE2_DENOISE,
+      denoising_strength: p.s2Denoise,
       init_images: [stage1.b64],
       seed, batch_size: 1, n_iter: 1, send_images: true, save_images: true,
       override_settings: { sd_model_checkpoint: krea, img2img_fix_steps: true }
     };
     const out = await chainGenerateStage("img2img", payload, "Krea2 精修");
+    out.info.chain = { stage: 2, arch: "krea", parent_seed: stage1.seed,
+      reverse_cached: cacheHit, reverse_degraded: Boolean(rev.degraded) };
     const item = chainRecord(out.b64, out.seed, "img2img",
       { steps: payload.steps, cfg: payload.cfg_scale, width: payload.width,
-        height: payload.height, denoise: CHAIN_STAGE2_DENOISE }, out.info, out.record);
+        height: payload.height, denoise: p.s2Denoise }, out.info, out.record);
     addHistory([item]);
-    state.chain.stage2 = { b64: out.b64, seed: out.seed, prompt: rev.prompt, info: out.info };
+    state.chain.stage2 = { b64: out.b64, seed: out.seed, prompt: rev.prompt, info: out.info, item };
     if (el.chainStage2Img) { el.chainStage2Img.src = item.url; el.chainStage2Img.hidden = false; }
     if (el.chainStage2Meta) el.chainStage2Meta.textContent = `精修稿（Krea2 · seed ${out.seed}）`;
     chainNoteText(rev.degraded ? "反推已降级" : "");
@@ -3829,29 +3945,93 @@
     chainNoteText(msg);
   }
 
-  async function chainExecute({ reroll = "" } = {}) {
+  function chainRenderCandidates() {
+    const list = el.chainCandidatesList;
+    if (!list) return;
+    const cands = state.chain.candidates || [];
+    list.hidden = !cands.length;
+    list.replaceChildren();
+    cands.forEach((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = state.chain.stage1?.seed === c.seed ? "is-picked" : "";
+      const img = document.createElement("img");
+      img.src = c.item?.url || "";
+      img.alt = `构图候选 ${c.seed}`;
+      const cap = document.createElement("span");
+      cap.textContent = `seed ${c.seed}`;
+      btn.append(img, cap);
+      btn.addEventListener("click", () => {
+        state.chain.stage1 = c;
+        if (el.chainStage1Img) { el.chainStage1Img.src = c.item?.url || ""; el.chainStage1Img.hidden = false; }
+        if (el.chainStage1Meta) el.chainStage1Meta.textContent = `构图稿（MOSS · seed ${c.seed}）`;
+        chainRenderCandidates();
+      });
+      list.appendChild(btn);
+    });
+  }
+
+  function chainSyncButtons() {
+    const ready = Boolean(state.chain.stage1?.b64) && !state.chain.awaitingConfirm;
+    if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
+    if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !ready;
+    if (el.chainRepromptBtn) el.chainRepromptBtn.disabled = !ready;
+    if (el.chainConfirmBtn) el.chainConfirmBtn.hidden = !state.chain.awaitingConfirm;
+  }
+
+  async function chainExecute({ reroll = "", forceReverse = false } = {}) {
     if (state.chain.running) return;
-    if (reroll === "stage2" && !state.chain.stage1) return;
+    if (reroll === "stage2" && !state.chain.stage1?.b64) return;
+    if (reroll === "stage2" && state.chain.awaitingConfirm) return;
+    const p = chainParams();
     state.chain.running = true;
     state.chain.degradations = [];
+    state.chain.awaitingConfirm = false;
     if (el.chainRunBtn) el.chainRunBtn.disabled = true;
     if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = true;
     if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = true;
+    if (el.chainRepromptBtn) el.chainRepromptBtn.disabled = true;
     const seed1 = Math.floor(Math.random() * 2 ** 31 - 1);
     const seed2 = Math.floor(Math.random() * 2 ** 31 - 1);
     try {
       await refreshQueueBadge();
-      if (reroll !== "stage2") await chainRunStage1(seed1);
-      await chainRunStage2(seed2);
-      snack(reroll === "stage2" ? "精修稿已重抽，构图稿未变" : "双模二采完成");
+      if (reroll === "stage2") {
+        await chainRunStage2(seed2, { forceReverse });
+        snack(forceReverse ? "精修稿已重抽并重新反推" : "精修稿已重抽，构图稿与反推未变");
+      } else if (reroll === "stage1") {
+        await chainRunStage1(seed1);
+        state.chain.candidates = [];
+        chainRenderCandidates();
+        await chainRunStage2(seed2, { forceReverse: true });
+        snack("构图稿已重抽，精修稿已更新");
+      } else if (p.candidates > 1) {
+        const list = [];
+        for (let i = 0; i < p.candidates; i++) {
+          chainSetStatus(`MOSS 构图候选 ${i + 1}/${p.candidates}…`, 20);
+          list.push(await chainRunStage1((seed1 + i) & 0x7FFFFFFF));
+        }
+        state.chain.candidates = list;
+        state.chain.stage1 = list[0];
+        chainRenderCandidates();
+        state.chain.awaitingConfirm = true;
+        chainSetStatus(`已生成 ${p.candidates} 个构图候选，点选一张后点「确认并精修」`, 50);
+        chainSyncButtons();
+        return;
+      } else {
+        await chainRunStage1(seed1);
+        state.chain.candidates = [];
+        chainRenderCandidates();
+        await chainRunStage2(seed2, { forceReverse });
+        snack("双模二采完成");
+      }
+      chainSaveState();
     } catch (err) {
       chainSetStatus("");
       snack("链式生成失败：" + (err?.message || "未知错误"), { bad: true });
     } finally {
       state.chain.running = false;
       if (el.chainRunBtn) el.chainRunBtn.disabled = false;
-      if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
-      if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !state.chain.stage1;
+      chainSyncButtons();
       refreshQueueBadge();
     }
   }
@@ -3881,6 +4061,7 @@
         el.chainChars.textContent = names.length ? "角色选配：" + names.join("、") : "";
       }
       chainNoteText(data.note || "");
+      chainSaveState();
       snack(data.degraded ? (data.note || "未生成合法布局框，请手填 @box 或直接生成")
         : `生成 ${(data.box_lines || []).length} 个布局框，可编辑后确认`);
     } catch (err) {
@@ -3894,10 +4075,18 @@
 
   function openChainDialog() {
     if (!el.chainDialog) return;
-    if (el.chainIdea && !el.chainIdea.value.trim()) el.chainIdea.value = el.prompt.value.trim();
-    if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
-    if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !state.chain.stage1;
+    state.chain.restoreSeq = (state.chain.restoreSeq || 0) + 1;
+    const token = state.chain.restoreSeq;
+    state.chain.restoreInitial = {
+      chainIdea: el.chainIdea?.value, chainBoxDraft: el.chainBoxDraft?.value,
+      chainCandidates: el.chainCandidates?.value, chainS1Steps: el.chainS1Steps?.value,
+      chainS1Cfg: el.chainS1Cfg?.value, chainS2Steps: el.chainS2Steps?.value,
+      chainS2Denoise: el.chainS2Denoise?.value
+    };
+    chainSyncButtons();
     el.chainDialog.open = true;
+    chainRestoreState(token).then(() => { if (token === state.chain.restoreSeq) chainSyncButtons(); });
+    if (el.chainIdea && !el.chainIdea.value.trim()) el.chainIdea.value = el.prompt.value.trim();
   }
 
   // ---- 择优对比与固定首采多次二采（S1–S3）
@@ -11175,10 +11364,33 @@
     });
     el.chainBtn?.addEventListener("click", openChainDialog);
     el.closeChain?.addEventListener("click", () => { el.chainDialog.open = false; });
+    ["chainIdea", "chainBoxDraft", "chainCandidates", "chainS1Steps", "chainS1Cfg", "chainS2Steps", "chainS2Denoise"]
+      .forEach((key) => el[key]?.addEventListener("input", () => {
+        state.chain.restoreSeq = (state.chain.restoreSeq || 0) + 1;
+      }));
     el.chainPlanBtn?.addEventListener("click", () => chainPlan());
     el.chainRunBtn?.addEventListener("click", () => chainExecute());
     el.chainReroll1Btn?.addEventListener("click", () => chainExecute({ reroll: "stage1" }));
     el.chainReroll2Btn?.addEventListener("click", () => chainExecute({ reroll: "stage2" }));
+    el.chainRepromptBtn?.addEventListener("click", () => chainExecute({ reroll: "stage2", forceReverse: true }));
+    el.chainConfirmBtn?.addEventListener("click", async () => {
+      if (!state.chain.awaitingConfirm || state.chain.running || !state.chain.stage1?.b64) return;
+      state.chain.awaitingConfirm = false;
+      state.chain.running = true;
+      if (el.chainConfirmBtn) el.chainConfirmBtn.hidden = true;
+      try {
+        await chainRunStage2(Math.floor(Math.random() * 2 ** 31 - 1), { forceReverse: false });
+        chainSaveState();
+        snack("已按选中构图完成精修");
+      } catch (err) {
+        chainSetStatus("");
+        snack("精修失败：" + (err?.message || "未知错误"), { bad: true });
+      } finally {
+        state.chain.running = false;
+        chainSyncButtons();
+        refreshQueueBadge();
+      }
+    });
     el.openRank?.addEventListener("click", openRankDialog);
     el.closeRank?.addEventListener("click", () => { el.rankDialog.open = false; });
     el.rankMultiPassBtn?.addEventListener("click", () => rankMultiPass());
