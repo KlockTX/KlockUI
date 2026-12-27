@@ -20,13 +20,75 @@
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/assets/klockui.ico" sizes="any">
 <link rel="stylesheet" href="/vendor/mdui.css">
-<link rel="stylesheet" href="/assets/app.css?v=20261228p3c">
+<link rel="stylesheet" href="/assets/app.css?v=20261228p5">
 </head>
 <body data-mode="txt2img">
 <a class="skip-link" href="#promptCard">跳到画面描述</a>
 <noscript><div style="padding:14px;text-align:center;background:#b3261e;color:#fff">需要启用 JavaScript 才能使用 KlockUI。</div></noscript>
 
-<header class="appbar">
+<div class="app-shell" id="appShell">
+<aside class="nav-rail" id="navRail" aria-label="主导航">
+  <div class="nav-rail__header">
+    <a class="nav-rail__brand" href="/" aria-label="KlockUI 首页">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M7.1 4.2v15.6" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+        <path d="M18.1 4.6 8.9 12l9.2 7.4" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </a>
+    <span class="nav-rail__brand-text">KlockUI<small>Local Studio</small></span>
+  </div>
+  <nav class="nav-rail__items" id="navItems" aria-label="工作区视图">
+    <button class="nav-rail-item is-active" type="button" data-view="studio" aria-current="page" title="创作 · Studio">
+      <span class="nav-rail-item__icon" data-icon="sparkles" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">创作</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="gallery" title="作品库">
+      <span class="nav-rail-item__icon" data-icon="gallery" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">作品库</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="canvas" title="画布 · 无损放大">
+      <span class="nav-rail-item__icon" data-icon="frame" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">画布</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="queue" title="任务队列">
+      <span class="nav-rail-item__icon" data-icon="clock" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">队列</span>
+      <span class="nav-rail-item__badge" id="navQueueBadge" hidden>0</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="library" title="灵感库 · 配方与标签">
+      <span class="nav-rail-item__icon" data-icon="palette" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">灵感库</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="models" title="模型管理">
+      <span class="nav-rail-item__icon" data-icon="layers" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">模型</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="workflows" title="工作流 · 链式二采与择优">
+      <span class="nav-rail-item__icon" data-icon="repeat" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">工作流</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="compare" title="画面对比">
+      <span class="nav-rail-item__icon" data-icon="compare" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">对比</span>
+    </button>
+    <button class="nav-rail-item" type="button" data-view="settings" title="设置">
+      <span class="nav-rail-item__icon" data-icon="sliders" aria-hidden="true"></span>
+      <span class="nav-rail-item__label">设置</span>
+    </button>
+  </nav>
+  <div class="nav-rail__footer">
+    <button class="nav-rail__util" id="railThemeBtn" type="button" title="切换明暗外观" aria-label="切换明暗外观">
+      <span class="nav-rail-item__icon" id="railThemeIcon" data-icon="sun" aria-hidden="true"></span>
+      <span class="nav-rail__util-label" id="railThemeLabel">跟随系统</span>
+    </button>
+    <button class="nav-rail__util" id="railToggle" type="button" title="展开导航栏" aria-label="展开导航栏" aria-expanded="false">
+      <span class="nav-rail-item__icon" data-icon="arrowRight" aria-hidden="true"></span>
+      <span class="nav-rail__util-label">收起侧栏</span>
+    </button>
+  </div>
+</aside>
+
+<header class="appbar topbar" id="topbar">
   <div class="appbar-inner">
     <a class="brand" href="/" aria-label="KlockUI 首页">
       <span class="brand-mark" aria-hidden="true">
@@ -40,7 +102,16 @@
         <small>LOCAL · COMFY STUDIO</small>
       </span>
     </a>
+    <div class="topbar__title" aria-live="polite">
+      <h1 id="topbarTitle">创作</h1>
+      <span id="topbarSub">文生图 · 本地 ComfyUI</span>
+    </div>
     <span class="appbar-spacer"></span>
+    <button class="topbar__search" id="cmdOpen" type="button" aria-label="打开命令面板" title="搜索视图与动作（Ctrl + K）">
+      <span class="icon" data-icon="search" aria-hidden="true"></span>
+      <span class="topbar__search-text">搜索或跳转…</span>
+      <kbd>Ctrl K</kbd>
+    </button>
     <div class="model-picker" id="modelPicker">
       <button id="status" class="status-chip model-chip is-checking" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="modelMenu" title="切换模型">
         <span class="status-dot" aria-hidden="true"></span>
@@ -107,7 +178,8 @@
   </div>
 </header>
 
-<main class="studio" id="composer" data-mobile-view="prompt">
+<div class="app-main" id="appMain">
+<main class="studio" id="composer" data-mobile-view="prompt" data-view-panel="studio">
   <nav class="mobile-views" id="mobileViews" aria-label="移动端工作区视图">
     <button class="mobile-view is-active" type="button" data-mobile-target="prompt" aria-pressed="true">
       <span class="icon" data-icon="prompt" aria-hidden="true"></span><span>描述</span>
@@ -621,6 +693,8 @@
       </div>
     </header>
 
+    <div class="quick-params" id="quickParams" aria-label="当前参数速览"></div>
+
     <div class="canvas-wrap" id="canvasWrap">
       <div class="placeholder" id="placeholder">
         <div class="placeholder-art" aria-hidden="true">
@@ -748,6 +822,129 @@
 
 </main>
 
+<section class="view-panel" data-view-panel="gallery" hidden aria-label="作品库">
+  <div class="view-dock" data-dock="gallery"></div>
+</section>
+
+<section class="view-panel" data-view-panel="canvas" hidden aria-label="画布 · 无损放大">
+  <div class="view-dock" data-dock="canvas"></div>
+  <div class="view-empty" id="canvasEmpty" hidden>
+    <span class="view-empty__icon icon" data-icon="upscale" aria-hidden="true"></span>
+    <strong>画布 · 无损放大</strong>
+    <p>先从创作页生成一张画面，或从作品库挑一张，就能在这里放大、补细节并导出。</p>
+    <div class="view-empty__actions">
+      <mdui-button variant="tonal" data-goto="gallery">去作品库</mdui-button>
+      <mdui-button variant="filled" data-goto="studio">去创作</mdui-button>
+    </div>
+  </div>
+</section>
+
+<section class="view-panel" data-view-panel="queue" hidden aria-label="任务队列">
+  <div class="view-dock" data-dock="queue"></div>
+</section>
+
+<section class="view-panel" data-view-panel="library" hidden aria-label="灵感库">
+  <div class="view-dock" data-dock="library"></div>
+</section>
+
+<section class="view-panel view-page" data-view-panel="models" hidden aria-label="模型管理">
+  <header class="view-head">
+    <div class="view-head__title">
+      <h2>模型</h2>
+      <span id="modelsViewSub">读取模型列表…</span>
+    </div>
+    <div class="view-head__actions">
+      <mdui-button variant="tonal" id="modelsRefreshBtn"><span slot="icon" class="icon" data-icon="refresh"></span>刷新列表</mdui-button>
+    </div>
+  </header>
+  <div class="view-scroll" id="modelsViewBody" aria-live="polite"></div>
+</section>
+
+<section class="view-panel view-workflows" data-view-panel="workflows" hidden aria-label="工作流">
+  <div class="view-subbar">
+    <div class="view-tabs" id="workflowTabs" role="tablist" aria-label="工作流类型">
+      <button class="view-tab is-active" type="button" data-workflow-tab="chain" role="tab" aria-selected="true">链式二采</button>
+      <button class="view-tab" type="button" data-workflow-tab="rank" role="tab" aria-selected="false">择优对比</button>
+    </div>
+  </div>
+  <div class="view-dock" data-dock="workflows"></div>
+</section>
+
+<section class="view-panel" data-view-panel="compare" hidden aria-label="画面对比">
+  <div class="view-dock" data-dock="compare"></div>
+  <div class="view-empty" id="compareEmpty" hidden>
+    <span class="view-empty__icon icon" data-icon="compare" aria-hidden="true"></span>
+    <strong>画面对比</strong>
+    <p>至少需要两张最近作品才能并排对比；先创作或去作品库挑两张。</p>
+    <div class="view-empty__actions">
+      <mdui-button variant="tonal" data-goto="gallery">去作品库</mdui-button>
+      <mdui-button variant="filled" data-goto="studio">去创作</mdui-button>
+    </div>
+  </div>
+</section>
+
+<section class="view-panel view-page" data-view-panel="settings" hidden aria-label="设置">
+  <header class="view-head">
+    <div class="view-head__title">
+      <h2>设置</h2>
+      <span>外观、引擎与工作区</span>
+    </div>
+  </header>
+  <div class="view-scroll" id="settingsViewBody">
+    <div class="settings-grid">
+      <section class="panel-card">
+        <h3><span class="icon" data-icon="sun" aria-hidden="true"></span>外观</h3>
+        <p class="panel-card__desc">浅灰蓝双主题，选择结果保存在本机浏览器。</p>
+        <div class="seg-options" id="settingsThemeGroup" role="group" aria-label="明暗外观">
+          <button type="button" class="seg-option" data-theme-set="light"><span class="icon" data-icon="sun" aria-hidden="true"></span>浅色</button>
+          <button type="button" class="seg-option" data-theme-set="dark"><span class="icon" data-icon="moon" aria-hidden="true"></span>深色</button>
+          <button type="button" class="seg-option" data-theme-set="auto"><span class="icon" data-icon="monitor" aria-hidden="true"></span>跟随系统</button>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <h3><span class="icon" data-icon="layers" aria-hidden="true"></span>引擎与本地服务</h3>
+        <p class="panel-card__desc" id="settingsEngineText">正在检查 ComfyUI 与本地接口…</p>
+        <div class="panel-card__actions">
+          <mdui-button variant="tonal" id="settingsRecheck">重新检查引擎</mdui-button>
+          <mdui-button variant="text" id="settingsRefreshModels">刷新模型</mdui-button>
+          <mdui-button variant="text" id="settingsOpenOutput">打开出图目录</mdui-button>
+          <a class="text-link" href="http://127.0.0.1:8188" target="_blank" rel="noreferrer"><span class="icon" data-icon="external"></span>ComfyUI 完整界面</a>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <h3><span class="icon" data-icon="sliders" aria-hidden="true"></span>工作区</h3>
+        <p class="panel-card__desc">折叠状态、导航栏展开状态只存在本机浏览器；清空最近作品只清当前页面的历史列表，不动磁盘文件。</p>
+        <div class="panel-card__actions">
+          <mdui-button variant="tonal" id="settingsResetSections">恢复默认分区</mdui-button>
+          <mdui-button variant="text" id="settingsClearHistory">清空最近作品</mdui-button>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <h3><span class="icon" data-icon="clock" aria-hidden="true"></span>快捷键</h3>
+        <div class="shortcut-grid">
+          <kbd>Ctrl + K</kbd><span>打开命令面板</span>
+          <kbd>Ctrl + Enter</kbd><span>开始生成 / 停止</span>
+          <kbd>Alt + 1…4</kbd><span>切换 速写 / 标准 / 精细 / 高清</span>
+          <kbd>Alt + 5</kbd><span>切到抽卡模式（Anima）</span>
+          <kbd>Alt + B</kbd><span>切换批量张数</span>
+          <kbd>Esc</kbd><span>关闭弹层</span>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <h3><span class="icon" data-icon="shield" aria-hidden="true"></span>关于</h3>
+        <p class="panel-card__desc">KlockUI · 本地生图工作台 · 浅灰蓝主题 · ComfyUI 引擎。界面基于 MDUI 2.1.5（MIT）。引擎与界面只监听 127.0.0.1，图片不出本机。</p>
+        <div class="panel-card__actions">
+          <mdui-button variant="tonal" id="settingsOpenHelp">打开使用说明</mdui-button>
+        </div>
+      </section>
+    </div>
+  </div>
+</section>
+
 <footer class="app-foot">
   <span>本地运行 · 图片不出本机</span>
   <span class="dot">·</span>
@@ -755,6 +952,21 @@
   <span class="dot">·</span>
   <span>本地 ComfyUI · MDUI 2.1.5</span>
 </footer>
+</div>
+
+<footer class="status-bar" id="statusBar" aria-label="工作台状态">
+  <span class="status-bar__item" id="sbEngine"><span class="status-bar__dot" id="sbDot"></span><span id="sbEngineText">检查引擎…</span></span>
+  <span class="status-bar__sep" aria-hidden="true"></span>
+  <span class="status-bar__item" id="sbModel">—</span>
+  <span class="status-bar__sep" aria-hidden="true"></span>
+  <span class="status-bar__item" id="sbParams">Euler a · Karras · 24 步</span>
+  <span class="status-bar__spacer"></span>
+  <span class="status-bar__item" id="sbQueue">队列空闲</span>
+  <span class="status-bar__sep" aria-hidden="true"></span>
+  <span class="status-bar__item"><kbd>Ctrl</kbd><kbd>K</kbd> 命令</span>
+  <span class="status-bar__item"><kbd>Ctrl</kbd><kbd>↵</kbd> 生成</span>
+</footer>
+</div>
 
 <div class="mobile-bar" id="mobileBar">
   <div class="mobile-progress" id="mobileProgress" hidden><mdui-linear-progress id="mobileProgressBar" max="100" value="0"></mdui-linear-progress></div>
@@ -1235,12 +1447,29 @@
   <mdui-button slot="action" variant="text" id="closeGallery">关闭</mdui-button>
 </mdui-dialog>
 
+<mdui-dialog id="cmdDialog" class="cmd-dialog" autofocus close-on-esc close-on-overlay-click>
+  <div class="cmd-box">
+    <label class="cmd-search">
+      <span class="icon" data-icon="search" aria-hidden="true"></span>
+      <input id="cmdInput" type="text" placeholder="搜索视图、动作或命令…" autocomplete="off" spellcheck="false" aria-label="搜索命令" role="combobox" aria-expanded="true" aria-controls="cmdList" aria-autocomplete="list">
+      <kbd>Esc</kbd>
+    </label>
+    <div class="cmd-list" id="cmdList" role="listbox" aria-label="命令"></div>
+    <div class="cmd-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+      <span><kbd>Enter</kbd> 执行</span>
+      <span><kbd>Ctrl K</kbd> 开关</span>
+    </div>
+  </div>
+</mdui-dialog>
+
 <script src="/vendor/mdui.global.js"></script>
-<script src="/assets/artists.js?v=20261228p3c"></script>
-<script src="/assets/characters.js?v=20261228p3c"></script>
-<script src="/assets/characters-normal.js?v=20261228p3c"></script>
-<script src="/assets/data.js?v=20261228p3c"></script>
-<script src="/assets/ui.js?v=20261228p3c"></script>
-<script src="/assets/app.js?v=20261228p3c"></script>
+<script src="/assets/artists.js?v=20261228p5"></script>
+<script src="/assets/characters.js?v=20261228p5"></script>
+<script src="/assets/characters-normal.js?v=20261228p5"></script>
+<script src="/assets/data.js?v=20261228p5"></script>
+<script src="/assets/ui.js?v=20261228p5"></script>
+<script src="/assets/app.js?v=20261228p5"></script>
+<script src="/assets/layout.js?v=20261228p5"></script>
 </body>
 </html>

@@ -407,7 +407,7 @@
     presetEditText: $("#presetEditText"), presetEditStatus: $("#presetEditStatus"),
     formatPresetEdit: $("#formatPresetEdit"), cancelPresetEdit: $("#cancelPresetEdit"),
     savePresetEdit: $("#savePresetEdit"), repoPresetNew: $("#repoPresetNew"),
-    helpDialog: $("#helpDialog"), closeHelp: $("#closeHelp"),
+    helpDialog: $("#helpDialog"), closeHelp: $("#closeHelp"), cmdDialog: $("#cmdDialog"),
     lightboxDialog: $("#lightboxDialog"), lightboxImg: $("#lightboxImg"), lightboxBody: $(".lightbox-body"), lightboxDownload: $("#lightboxDownload"),
     lightboxInfo: $("#lightboxInfo"), closeLightbox: $("#closeLightbox"),
     lightboxPrev: $("#lightboxPrev"), lightboxNext: $("#lightboxNext"), lightboxCounter: $("#lightboxCounter"),
@@ -7567,7 +7567,7 @@
   const RATIO_KEYS = ["1:1", "2:3", "3:2", "9:16", "16:9"];
 
   function anyDialogOpen() {
-    return ["loraDialog", "inspirationDialog", "characterDialog", "galleryDialog", "savePresetDialog", "savedDialog", "helpDialog", "lightboxDialog", "galleryInfoDialog", "refineDialog", "queueDialog", "upscaleDialog"]
+    return ["loraDialog", "inspirationDialog", "characterDialog", "galleryDialog", "savePresetDialog", "savedDialog", "helpDialog", "lightboxDialog", "galleryInfoDialog", "refineDialog", "queueDialog", "upscaleDialog", "cmdDialog"]
       .some((key) => Boolean(el[key]?.open));
   }
 
@@ -12172,6 +12172,24 @@
       requestPreview: () => {
         const request = buildRequest();
         return request ? { endpoint: request.endpoint, payload: request.payload, config: request.cfg } : null;
+      },
+      // 多视图外壳（assets/layout.js）只通过这些既有函数打开/刷新工作区，不复制业务逻辑。
+      actions: {
+        openGallery,
+        openQueue: openQueueDialog,
+        openInspiration,
+        openLibrary,
+        openChain: openChainDialog,
+        openRank: openRankDialog,
+        openCompare: openCompareDialog,
+        openUpscale,
+        openLora: openLoraDialog,
+        openSavedPresets,
+        openHelp: () => el.helpBtn.click(),
+        openOutputFolder,
+        triggerGenerate: () => el.generate.click(),
+        reloadModels: () => el.modelMenuRefresh.click(),
+        recheckEngine: () => el.modelMenuStatus.click()
       }
     };
   }
