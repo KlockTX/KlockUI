@@ -828,6 +828,21 @@ def _hr_mode(hr_upscaler):
     return "pixel", "bicubic"
 
 
+def _krea_hr_steps(payload):
+    """Krea 二采步数：与前端 buildRequest 同一公式，避免构图与超时估算分叉。"""
+    raw = payload.get("hr_second_pass_steps")
+    if raw is not None:
+        try:
+            return max(2, min(8, int(raw)))
+        except (TypeError, ValueError):
+            pass
+    try:
+        steps = int(payload.get("steps") or 8)
+    except (TypeError, ValueError):
+        steps = 8
+    return max(2, min(8, round(steps / 2)))
+
+
 def _timeout_for(payload, arch):
     try:
         steps = int(payload.get("steps") or 20)
@@ -837,7 +852,8 @@ def _timeout_for(payload, arch):
     per_step = 8.0 if arch == "krea" else (3.0 if arch in ("sdxl", "moss") else 2.2)
     total = steps * per_step + 150
     if payload.get("enable_hr"):
-        total += max(8, steps // 2) * per_step
+        hr_steps = _krea_hr_steps(payload) if arch == "krea" else max(8, steps // 2)
+        total += hr_steps * per_step
     return int(max(180, min(1800, total)))
 
 
@@ -1065,10 +1081,10 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
     """A1111 参数 -> ComfyUI API 工作流。"""
     model = model or current_model()
     arch = arch or _arch_for(model)
-    # 白名单漏掉新架构时，arch 会被悄悄换成"当前架构"——zimage 之前就是这么
-    # 被改写成 krea/anima，然后拿错的编码器去编码，报 2560 vs 1024。
+    # 白名单漏掉新架构时必须显式失败：此前静默改写成 current_arch() 会把
+    # zimage 换成 krea/anima，然后拿错编码器报 2560 vs 1024 的维度错（E1）。
     if arch not in ALLOWED_ARCHS:
-        arch = current_arch() if current_arch() in ALLOWED_ARCHS else "anima"
+        raise EngineError("未知架构 %r（模型 %s）：请检查 _classify 判据与权重完整性" % (arch, model))
 
     prompt, loras = _extract_loras(str(payload.get("prompt") or ""))
     negative = str(payload.get("negative_prompt") or "")
@@ -1186,6 +1202,15 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
         model_link, clip_link = _add_loras(
             graph, loras, ["1", 0], ["2", 0], model_only=True)
         vae_link = ["3", 0]
+        # 官方对齐项（默认关，供 A/B）：ComfyUI 官方 MOSS 模板与 OpenMOSS README
+        # 均启用负分支跳层 22（SkipLayerGuidanceDiTSimple）。本机实测对普通出图
+        # 只让画面变柔，故不默认启用；文字渲染/布局场景可用 klock_moss_slg 打开对照。
+        # 节点 4 在 MOSS 分支保留给此可选节点。
+        if payload.get("klock_moss_slg"):
+            graph["4"] = {"class_type": "SkipLayerGuidanceDiTSimple", "inputs": {
+                "model": model_link, "double_layers": "", "single_layers": "22",
+                "start_percent": 0.0, "end_percent": 0.5}}
+            model_link = ["4", 0]
         # MOSS 原生布局提示词：有 @box 行就转成结构化 JSON，没有就原文照旧。
         # Hires 时框要按最终输出尺寸换算，不能按第一次采样的尺寸。
         layout_w, layout_h = (hr_w, hr_h) if enable_hr else (width, height)
@@ -1235,8 +1260,9 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
         return graph
 
     # ---- Krea 2：12.9B 单流 DiT + Qwen3-VL-4B 编码器 + Qwen-Image VAE
-    # 完全照 ComfyUI 官方模板 image_krea2_turbo_t2i.json：
-    #   EmptyLatentImage（普通 4 通道，不是 FLUX latent）、8 步、CFG 1、euler+simple、
+    # 完全照 ComfyUI 官方模板 image_krea2_turbo_t2i_int8.json：
+    #   EmptyLatentImage（官方模板节点类别；supported_models 中 Krea2.latent_format
+    #   为 Wan21，节点类别以官方模板为准）、8 步、CFG 1、euler+simple、
     #   没有 shift 节点——ComfyUI 已在 Krea2.sampling_settings 里 baked
     #   {"multiplier": 1.0, "shift": 1.15}，普通 t2i 不需要 ModelSampling。
     # 负面条件：官方模板走 ConditioningZeroOut（Turbo 无 CFG，负面本就无效）。
@@ -1292,9 +1318,9 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
             "latent_image": latent_link, "denoise": denoise}}
         final_latent = ["10", 0]
         if enable_hr:
-            # Krea 的两段式二采步数很少（官方配 4 步），不能沿用通用的
-            # "base 步数的一半"——8 步 Turbo 会得到 8 步二采，白跑一倍时间。
-            hr_steps = max(2, int(payload.get("hr_second_pass_steps") or 4))
+            # Krea 二采步数与前端 buildRequest / _timeout_for 共用 _krea_hr_steps：
+            # 8 步→4、16/20 步→8，显式 hr_second_pass_steps 优先。
+            hr_steps = _krea_hr_steps(payload)
             # 像素二采：4 通道 latent 走 LatentUpscaleBy 也行，但像素路径更可控。
             # Krea 默认 lanczos；只有用户明确选了本地超分模型才真跑模型补细节。
             hr_latent = _hires_pixel_chain(
@@ -1580,8 +1606,20 @@ def generate(endpoint, payload, timeout=None):
     model = (payload.get("override_settings") or {}).get("sd_model_checkpoint") or current_model()
     model = resolve_model_file(model)
     arch = _arch_for(model)
-    if arch == "unknown":
-        arch = current_arch()
+    if arch not in ALLOWED_ARCHS:
+        raise EngineError("无法识别模型 %s 的架构，请检查 _classify 判据与权重完整性" % model)
+    degradations = []
+    _prompt_text = str(payload.get("prompt") or "")
+    if arch != "moss" and ("@box" in _prompt_text or "@text" in _prompt_text):
+        degradations.append("布局框 @box/@text 仅 MOSS 生效，已在当前架构剥离")
+    if arch == "zimage":
+        try:
+            _zsteps = int(payload.get("steps") or 9)
+        except (TypeError, ValueError):
+            _zsteps = 9
+        if _zsteps > 12:
+            degradations.append(
+                "Z-Image 步数 %d 高于官方 8 步基线，按本机实测保留；建议改用低噪二采" % _zsteps)
     _warn_lora_stack_cost(model, payload)
     try:
         seed_raw = int(payload.get("seed") if payload.get("seed") is not None else -1)
@@ -1602,6 +1640,7 @@ def generate(endpoint, payload, timeout=None):
             payload["_mask_uploaded"] = _upload_image(payload["klock_mask"], "klock_mask.png")
         except Exception as exc:  # noqa: BLE001
             log.warning("inpaint mask upload failed: %s", exc)
+            degradations.append("局部重绘蒙版上传失败，已按普通图生图处理")
             payload["_mask_uploaded"] = None
     # 控制图（AnimaLLLite ControlNet）单独上传，避免和 init 图同名互相覆盖。
     control_cfg = payload.get("klock_controlnet") or {}
@@ -1611,6 +1650,7 @@ def generate(endpoint, payload, timeout=None):
             control_image = _upload_image(control_cfg["image"], "klock_controlnet.png")
         except Exception as exc:  # noqa: BLE001
             log.warning("controlnet upload failed: %s", exc)
+            degradations.append("控制图上传失败，已忽略 AnimaLLLite 控制")
             control_image = None
 
     # Krea 风格参考图：最多 3 张（官方模板就是 image1/2/3）。
@@ -1628,9 +1668,13 @@ def generate(endpoint, payload, timeout=None):
                 uploaded_refs.append(_upload_image(b64, "klock_style_ref_%d.png" % idx))
             except Exception as exc:  # noqa: BLE001
                 log.warning("style reference upload failed (#%d): %s", idx, exc)
+                degradations.append("第 %d 张风格参考图上传失败，已跳过" % (idx + 1))
         payload["_style_ref_uploaded"] = uploaded_refs
-        if not uploaded_refs:
+        if raw_refs[:3] and not uploaded_refs:
             log.warning("style reference requested but nothing uploaded, falling back to t2i")
+            degradations.append("风格参考图全部上传失败，已回退普通生成")
+        elif uploaded_refs and not os.path.isfile(os.path.join(LORA_DIR, KREA_STYLE_LORA)):
+            degradations.append("缺少 krea2_style_reference LoRA，风格参考图未生效")
 
     # infotext 里要写用户真正选的放大算法名（模型名 / Lanczos），不是内部模式串。
     hr_mode, _method = _hr_mode(payload.get("hr_upscaler")) if payload.get("enable_hr") else ("-", "")
@@ -1723,8 +1767,12 @@ def generate(endpoint, payload, timeout=None):
     cache_on = bool(cache_cfg) and int(payload.get("steps") or 20) >= 16
     cache_type = str(cache_cfg.get("type") or "EasyCache") if isinstance(cache_cfg, dict) else "EasyCache"
     # 回报实际用的 VAE，便于确认自定义 VAE 有没有真的生效。
+    # SDXL 走 CheckpointLoaderSimple 内置 VAE，未另行加载时记 built-in。
     _custom_vae = _resolve_vae(payload)
-    vae_used = _custom_vae or {"anima": ANIMA_VAE, "moss": MOSS_VAE, "krea": KREA_VAE}.get(arch, "")
+    vae_used = _custom_vae or {
+        "anima": ANIMA_VAE, "moss": MOSS_VAE, "krea": KREA_VAE,
+        "zimage": ZIMAGE_VAE, "sdxl": "built-in",
+    }.get(arch, "")
 
     info = {
         "prompt": str(payload.get("prompt") or ""),
@@ -1742,6 +1790,7 @@ def generate(endpoint, payload, timeout=None):
         "controlnet": str(control_cfg.get("model") or "") if control_image else "",
         # 风格参考图只记张数，图片本身绝不进元数据（几张 1024² 的 base64 会撑爆 PNG）。
         "style_reference": len(payload.get("_style_ref_uploaded") or []),
+        "degradations": degradations,
         "vae": vae_used,
         "sd_model_checkpoint": _stem(model), "arch": arch, "hires_upscaler": hr_mode,
     }

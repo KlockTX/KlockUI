@@ -10123,6 +10123,10 @@
         const nums = info.fragmented.map((n) => Number(n) + 1).join("、");
         snack(`第 ${nums} 张疑似解码条带异常，建议用「同种子」重抽一次`, { bad: true });
       }
+      // 后端记录的可预期降级（布局框剥离、上传失败、步数偏离官方基线等）必须在前端可见。
+      if (Array.isArray(info.degradations) && info.degradations.length) {
+        snack(`本次降级：${info.degradations.join("；")}`);
+      }
       const seeds = Array.isArray(info.all_seeds) ? info.all_seeds : (info.seed != null ? [info.seed] : []);
       const finals = finalDimensions(request.cfg);
       // 多图时 Forge 可能把拼图放在最前面；拼图不是单张作品，按实际生成数从末尾截取。
