@@ -436,7 +436,10 @@
     chainProgress: $("#chainProgress"), chainProgressBar: $("#chainProgressBar"),
     chainStatus: $("#chainStatus"), chainStage1Img: $("#chainStage1Img"),
     chainStage2Img: $("#chainStage2Img"), chainStage1Meta: $("#chainStage1Meta"),
-    chainStage2Meta: $("#chainStage2Meta"), chainNote: $("#chainNote"), closeChain: $("#closeChain")
+    chainStage2Meta: $("#chainStage2Meta"), chainNote: $("#chainNote"), closeChain: $("#closeChain"),
+    openRank: $("#openRank"), rankDialog: $("#rankDialog"), rankSummary: $("#rankSummary"),
+    rankList: $("#rankList"), rankMultiPassBtn: $("#rankMultiPassBtn"),
+    rankDenoiseInput: $("#rankDenoiseInput"), closeRank: $("#closeRank")
   };
 
   // 远程访问时“打开本机文件夹”没有意义，隐藏入口；服务端也会拒绝。
@@ -511,6 +514,8 @@
     upscalerOptions: [],
     interrogating: false,
     chain: { running: false, planning: false, boxes: [], characters: [], degradations: [], stage1: null, stage2: null },
+    lastBatch: { items: [], info: {} },
+    rank: { selected: 0, running: false },
     translateEnabled: true,
     loraCategory: "all",
     loraQuery: "",
@@ -3893,6 +3898,173 @@
     if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
     if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !state.chain.stage1;
     el.chainDialog.open = true;
+  }
+
+  // ---- 择优对比与固定首采多次二采（S1–S3）
+  const RANK_FLAG_LABELS = {
+    near_black: "近黑", near_white: "近白", flat: "近纯色", overexposed: "过曝"
+  };
+
+  async function blobToBase64(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  function rankScore(item, index, info) {
+    let score = 100;
+    const reasons = [];
+    const frag = Array.isArray(info?.fragmented) && info.fragmented.includes(index);
+    if (frag) { score -= 100; reasons.push("疑似条带"); }
+    const flags = Array.isArray(info?.quality_flags) ? (info.quality_flags[index] || []) : [];
+    for (const f of flags) {
+      score -= 25;
+      reasons.push(RANK_FLAG_LABELS[f] || f);
+    }
+    if (Array.isArray(info?.retries) && info.retries.includes(index) && !frag) {
+      score += 5;
+      reasons.push("条带重抽已修复");
+    }
+    return { score, reasons: reasons.length ? reasons.join("、") : "无异常标记" };
+  }
+
+  function renderRank() {
+    if (!el.rankList) return;
+    const { items, info } = state.lastBatch || {};
+    if (!Array.isArray(items) || !items.length) {
+      el.rankList.textContent = "还没有本批结果。生成后再打开择优对比。";
+      if (el.rankSummary) el.rankSummary.textContent = "暂无结果";
+      if (el.rankMultiPassBtn) el.rankMultiPassBtn.disabled = true;
+      return;
+    }
+    const scored = items.map((item, index) => ({ item, index, ...rankScore(item, index, info) }));
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+    if (state.rank.selected >= scored.length) state.rank.selected = 0;
+    el.rankList.replaceChildren();
+    scored.forEach((entry, pos) => {
+      const card = document.createElement("div");
+      card.className = "rank-item" + (entry.index === state.rank.selected ? " is-picked" : "");
+      const img = document.createElement("img");
+      img.src = entry.item.url;
+      img.alt = `候选 ${entry.index + 1}`;
+      const head = document.createElement("div");
+      head.className = "rank-item-head";
+      const title = document.createElement("span");
+      title.textContent = `#${pos + 1} · 原第 ${entry.index + 1} 张`;
+      const sc = document.createElement("span");
+      sc.className = "rank-score";
+      sc.textContent = `${entry.score} 分`;
+      head.append(title, sc);
+      const sub = document.createElement("div");
+      sub.className = "rank-reasons";
+      sub.textContent = `seed ${entry.item.seed ?? "?"} · ${entry.reasons}`;
+      card.append(img, head, sub);
+      card.addEventListener("click", () => {
+        state.rank.selected = entry.index;
+        renderRank();
+      });
+      el.rankList.appendChild(card);
+    });
+    const picked = items[state.rank.selected];
+    if (el.rankSummary) {
+      el.rankSummary.textContent = `共 ${items.length} 张 · 选中原第 ${state.rank.selected + 1} 张（seed ${picked?.seed ?? "?"}）`;
+    }
+    if (el.rankMultiPassBtn) el.rankMultiPassBtn.disabled = state.rank.running;
+  }
+
+  function openRankDialog() {
+    if (!el.rankDialog) return;
+    renderRank();
+    el.rankDialog.open = true;
+  }
+
+  async function rankMultiPass() {
+    if (state.rank.running) return;
+    const items = state.lastBatch?.items || [];
+    const base = items[state.rank.selected];
+    if (!base) { snack("先在择优列表选一张首采图", { bad: true }); return; }
+    const raw = String(el.rankDenoiseInput?.value || "0.25, 0.35, 0.45");
+    const tokens = raw.split("，").join(",").split(" ").join(",").split(",").map((v) => v.trim()).filter(Boolean);
+    const denoises = tokens.map(Number)
+      .filter((v) => Number.isFinite(v) && v >= 0.1 && v <= 0.8)
+      .slice(0, 4);
+    if (!denoises.length) { snack("重绘幅度需填 0.1–0.8（逗号分隔）", { bad: true }); return; }
+    const seed = Number.isFinite(Number(base.seed)) ? Number(base.seed) : -1;
+    const cfg = currentConfig();
+    const c = base.config || cfg;
+    let initB64 = "";
+    try {
+      const resp = await fetch(base.url);
+      initB64 = await blobToBase64(await resp.blob());
+    } catch (err) {
+      snack("读取首采图失败：" + (err?.message || "未知错误"), { bad: true });
+      return;
+    }
+    state.rank.running = true;
+    renderRank();
+    const newItems = [], flags = [], infos = [];
+    try {
+      for (let i = 0; i < denoises.length; i++) {
+        const d = denoises[i];
+        if (el.rankSummary) {
+          el.rankSummary.textContent = `固定首采 seed ${seed} · 二采 ${i + 1}/${denoises.length}（denoise ${d}）`;
+        }
+        const payload = {
+          prompt: c.prompt || cfg.prompt,
+          negative_prompt: c.negative || cfg.negative,
+          steps: Number(c.steps) || cfg.steps,
+          cfg_scale: Number(c.cfg) || cfg.cfg,
+          width: base.finalWidth || Number(c.width) || cfg.width,
+          height: base.finalHeight || Number(c.height) || cfg.height,
+          sampler_name: c.sampler || cfg.sampler,
+          scheduler: c.scheduler || cfg.scheduler,
+          seed, batch_size: 1, n_iter: 1,
+          denoising_strength: d, init_images: [initB64],
+          send_images: true, save_images: true,
+          override_settings: {
+            ...(state.activeModel ? { sd_model_checkpoint: state.activeModel } : {}),
+            img2img_fix_steps: true
+          }
+        };
+        const res = await runQueuedGeneration({ endpoint: "img2img", payload });
+        const data = res.response || {};
+        const b64 = Array.isArray(data.images) ? data.images[0] : null;
+        if (!b64) continue;
+        let info = {};
+        try { info = typeof data.info === "string" ? JSON.parse(data.info) : (data.info || {}); } catch { info = {}; }
+        const item = chainRecord(b64, seed, "img2img",
+          { steps: payload.steps, cfg: payload.cfg_scale, width: payload.width,
+            height: payload.height, denoise: d }, info, (res.history || [])[0]);
+        item.id = "r" + Date.now().toString(36) + "-" + i + "-" + seed;
+        newItems.push(item);
+        flags.push(info.quality_flags?.[0] || []);
+        infos.push(info);
+        addHistory([item]);
+      }
+      if (newItems.length) {
+        state.lastBatch = {
+          items: newItems,
+          info: {
+            fragmented: newItems.map((_, i) => (infos[i]?.fragmented || []).includes(0) ? i : -1).filter((x) => x >= 0),
+            quality_flags: flags,
+            retries: newItems.map((_, i) => (infos[i]?.retries || []).length ? i : -1).filter((x) => x >= 0),
+            retry_ok: infos.reduce((acc, cur) => acc + (cur?.retry_ok || 0), 0)
+          }
+        };
+        state.rank.selected = 0;
+        renderRank();
+        showResult(newItems[0], { scroll: true });
+        snack(`多次二采完成 · ${newItems.length} 张，denoise ${denoises.join(" / ")}`);
+      }
+    } catch (err) {
+      snack("多次二采失败：" + (err?.message || "未知错误"), { bad: true });
+    } finally {
+      state.rank.running = false;
+      renderRank();
+    }
   }
 
   async function convertPromptToEnglish({ retry = false, announce = false, collapse = false, pendingConfirm = false } = {}) {
@@ -10409,6 +10581,8 @@
         };
       });
 
+      state.lastBatch = { items, info };
+      state.rank.selected = 0;
       addHistory(items);
       if (el.galleryDialog.open) loadGallery({ reset: true });
       showResult(items[0], { scroll: true });
@@ -11005,6 +11179,9 @@
     el.chainRunBtn?.addEventListener("click", () => chainExecute());
     el.chainReroll1Btn?.addEventListener("click", () => chainExecute({ reroll: "stage1" }));
     el.chainReroll2Btn?.addEventListener("click", () => chainExecute({ reroll: "stage2" }));
+    el.openRank?.addEventListener("click", openRankDialog);
+    el.closeRank?.addEventListener("click", () => { el.rankDialog.open = false; });
+    el.rankMultiPassBtn?.addEventListener("click", () => rankMultiPass());
     el.openNegativeInspiration.addEventListener("click", openNegativeInspiration);
     el.railToggle.addEventListener("click", () => {
       const collapsed = !el.recipeSection.classList.contains("is-collapsed");

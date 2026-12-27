@@ -725,6 +725,7 @@
         <mdui-button variant="tonal" id="again"><span slot="icon" class="icon" data-icon="repeat"></span>换一张</mdui-button>
         <mdui-button variant="tonal" id="sameSeed"><span slot="icon" class="icon" data-icon="refresh"></span>同种子</mdui-button>
         <mdui-button variant="tonal" id="toImg2img"><span slot="icon" class="icon" data-icon="send"></span>送去重绘</mdui-button>
+        <mdui-button variant="tonal" id="openRank"><span slot="icon" class="icon" data-icon="compare"></span>择优对比</mdui-button>
         <mdui-button variant="tonal" id="favoriteCurrent" aria-pressed="false"><span slot="icon" class="icon" id="favoriteIcon" data-icon="star"></span><span id="favoriteLabel">收藏</span></mdui-button>
         <mdui-button variant="tonal" id="download"><span slot="icon" class="icon" data-icon="download"></span>下载</mdui-button>
       </div>
@@ -1123,6 +1124,21 @@
     <p class="helper" id="chainNote">反推使用本地 WD14 + Qwen3.5-4B 文本改写；MOSS 与 Krea2 不会同时驻留显存。阶段稿均写入作品库，不覆盖历史。</p>
   </div>
   <mdui-button slot="action" variant="text" id="closeChain">关闭</mdui-button>
+</mdui-dialog>
+
+<mdui-dialog id="rankDialog" class="large-dialog chain-dialog" close-on-esc close-on-overlay-click>
+  <span slot="headline">择优对比</span>
+  <span slot="description">按可核验信号排序，不改动作品库；可选一张固定首采发起多次二采。</span>
+  <div class="chain-body">
+    <div class="chain-toolbar">
+      <span class="chain-label" id="rankSummary">选择一张图</span>
+      <button class="text-link is-primary" id="rankMultiPassBtn" type="button" disabled>固定首采 · 多次二采</button>
+    </div>
+    <label class="chain-label" for="rankDenoiseInput">多次二采重绘幅度（逗号分隔，0.1–0.8）</label>
+    <input id="rankDenoiseInput" class="chain-textarea" type="text" value="0.25, 0.35, 0.45" spellcheck="false">
+    <div class="rank-list" id="rankList"></div>
+  </div>
+  <mdui-button slot="action" variant="text" id="closeRank">关闭</mdui-button>
 </mdui-dialog>
 
 <mdui-dialog id="upscaleDialog" class="medium-dialog upscale-dialog" close-on-esc close-on-overlay-click>
