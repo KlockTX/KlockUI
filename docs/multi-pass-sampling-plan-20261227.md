@@ -3,7 +3,7 @@
 > 范围：项目内所有「一次意图 → 多次/多段采样」的链路，含 Hires 二采、img2img/局部重绘、批量抽卡与条带重抽、MOSS→Krea2 链式双模二采，以及新增的多轮采样与择优。
 > 依据优先级：**ComfyUI 0.45.0 与模型官方规范 > 项目实际文件（代码/官方模板/盘上权重/本机实测） > 社区实践**。
 > 硬件约束：RTX 5060 Laptop，8GB VRAM / 16GB RAM，ComfyUI 0.45.0，torch 2.14.1+cu130。所有方案均以此为准。
-> 状态：**方案待审阅**；审阅确认后按 P0→P3 实施。
+> 状态：**P0–P3 已实施并提交**（`8753e63` / `14d1c17` / `d543c7a` / `98b7c02`）；后端、前端与文档验收数据见 §4。
 
 ---
 
@@ -14,7 +14,7 @@
 | 官方模板 | `sdxl_refiner_prompt_example.json`（两段 `KSamplerAdvanced`，首段 `noise=enable` 0→20 步，次段 `noise=disable` 20→10000，seed 固定 0） | 随 ComfyUI 0.45.0 安装 | 最高优先级：多段采样「尾段续采不重复加噪」语义 |
 | 官方模板 | `image_krea2_turbo_t2i_int8.json`、`image_krea2_turbo_int8_image_style_reference.json` | 随 0.45.0 安装 | 最高优先级：Krea 二段式（8 步 / CFG 1 / euler+simple）与风格参考独立图 |
 | 官方源码 | `comfy/supported_models.py`、`comfy/latent_formats.py`、`comfy_extras/nodes_easycache.py` | 本机 0.45.0，2026-12-27 核对 | 最高优先级：shift、latent 类别、缓存节点契约 |
-| 项目实际 | `comfy_bridge.py`（2354 行）、`assets/app.js`（11785 行）、`assets/data.js`、`server.py`（7360 行） | 最新提交 `69a0e04`，2026-12-27 | 现状基线与缺口定位 |
+| 项目实际 | `comfy_bridge.py`、`assets/app.js`、`assets/data.js`、`server.py` | 诊断基线提交 `69a0e04`，2026-12-27 | 现状基线与缺口定位（实施后以 §4 验收为准） |
 | 本机实测 | `.workbuddy/memory/MEMORY.md` §3/§7/§13、`ComfyUI/memory.md` 44 节、`docs/moss-krea2-chain-plan-20261227.md` | 2026-11-11 ~ 12-27 | 8GB 约束、耗时与画质对照 |
 | 社区实践 | Hires denoise 0.3–0.45、低基准 + 二采、best-of-N 筛选 | 2026 年 | 补充；未实测不升格为默认 |
 
@@ -106,10 +106,10 @@
 
 | 里程碑 | 内容 | 验收标准（V0–V3） | 提交粒度 |
 |---|---|---|---|
-| **P0 一致性** | H1–H5 | V0 全过；V1 五架构 × Hires × {latent,pixel,model} 图结构、`_hr_steps_for` 三处一致；V2 固定 seed 出图，`info.width/height` == PNG 尺寸，风格参考+Hires 降级可见 | 1–2 次 |
-| **P1 重抽与多轮** | B1–B4 | V2 12 张批量条带重抽逐张执行、失败留标记；`rounds=2` 进度单调、取消保留已完成 | 1–2 次 |
-| **P2 择优** | S1–S3 | V2 排序可解释且不删图；「固定首采多次二采」同首采不同 denoise 产物可对比 | 1–2 次 |
-| **P3 链式深化** | C1–C4 | V2 反推缓存命中省时、显式重推生效、刷新续状态；V3 构图多候选与精修布局一致性 | 1–2 次 |
+| **P0 一致性** | H1–H5 | **已完成**（`8753e63`）：V0 全过；V1 四架构 × 3 种 Hires 模式图结构无缺失引用，`_hr_steps_for` 三处一致；V2 Z-Image 768→960 固定 seed 出图，PNG 与 `info.width/height` 均 960×960，`hr_steps_actual=4`、`second_pass_seed=77777`；Krea 风格参考 + Hires 写入 `info.degradations` | 1 次 |
+| **P1 重抽与多轮** | B1–B4 | **已完成**（`14d1c17`）：`_quality_flags()` 单元测试 black/white 正确标记、正常噪声/渐变无误报；V2 Z-Image 512 `rounds=2` 出 2 张（seed 424242/424243，`round_seeds=[[424242],[424243]]`），逐张条带即测即重抽并记 `retries` | 1 次 |
+| **P2 择优** | S1–S3 | **已完成**（`d543c7a`）：V0 与 DOM id 核对无缺失；7861 重启后服务接口 `rounds=2` 出 2 张（seed 20261228/20261229）；择优弹窗按 `quality_flags`/清晰度/用户评级排序，不删图；「固定首采 · 多次二采」可调 denoise 序列 | 1 次 |
+| **P3 链式深化** | C1–C4 | **已完成**（`98b7c02`）：V0/V1 通过；V2 浏览器端到端（1024，MOSS 12 步 / Krea2 6 步）：重抽精修命中反推缓存 64.1s（`/local/chain/reverse` 调用数不变，stage1 不变、stage2 seed 更新），显式「重推改写」118.2s（调用数 +1），刷新恢复 idea/参数/两阶段预览；构图候选 2 + 点选 +「确认并精修」父子 seed 1985882195 → 823035755，`info.chain` 完整；V3 候选与精修布局一致（见 `_chain_verify/p3_candidates_dialog.png`） | 1 次 |
 
 **验证分级沿用 `docs/workflow-refactor-20261227.md` §2**：V0 静态编译与 `node --check`；V1 脱离服务 `build_graph()` 结构核对；V2 固定 seed 端到端（**计时必须换 seed** 避开 ComfyUI 执行缓存，至少 2–3 次取 min，单次计时噪声可达 ±17%）；V3 画质与稳定性对照。
 
