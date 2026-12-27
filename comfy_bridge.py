@@ -843,6 +843,49 @@ def _krea_hr_steps(payload):
     return max(2, min(8, round(steps / 2)))
 
 
+def _hr_steps_for(payload, arch):
+    """二采步数唯一真源：构图、_timeout_for、info 回报三处共用。
+
+    Krea 是 8 步蒸馏网格，二采只做 2–8 步低噪微调；其余架构沿用本机
+    已验证的「首采一半、至少 8 步」，显式 hr_second_pass_steps 优先。
+    """
+    if arch == "krea":
+        return _krea_hr_steps(payload)
+    raw = payload.get("hr_second_pass_steps")
+    if raw is not None:
+        try:
+            return max(2, min(12, int(raw)))
+        except (TypeError, ValueError):
+            pass
+    try:
+        steps = int(payload.get("steps") or 20)
+    except (TypeError, ValueError):
+        steps = 20
+    return max(8, round(steps / 2))
+
+
+def _hr_dimensions(payload, arch):
+    """与 build_graph 完全一致的尺寸对齐 + 二采目标尺寸，供 info 与布局框换算。"""
+    multiple = 16 if arch in ("anima", "zimage") else 8
+    width = max(multiple, (int(payload.get("width") or 1024) // multiple) * multiple)
+    height = max(multiple, (int(payload.get("height") or 1024) // multiple) * multiple)
+    scale = max(1.0, min(4.0, float(payload.get("hr_scale") or 1.25)))
+    hr_w = int(round(width * scale / multiple) * multiple)
+    hr_h = int(round(height * scale / multiple) * multiple)
+    return width, height, hr_w, hr_h, multiple
+
+
+def _second_pass_seed(payload, seed):
+    """二采 seed：默认沿用首采保证可复现；显式 klock_second_pass_seed 才独立。"""
+    raw = payload.get("klock_second_pass_seed")
+    if raw is None:
+        return seed
+    try:
+        return int(raw) & 0x7FFFFFFF
+    except (TypeError, ValueError):
+        return seed
+
+
 def _timeout_for(payload, arch):
     try:
         steps = int(payload.get("steps") or 20)
@@ -852,8 +895,7 @@ def _timeout_for(payload, arch):
     per_step = 8.0 if arch == "krea" else (3.0 if arch in ("sdxl", "moss") else 2.2)
     total = steps * per_step + 150
     if payload.get("enable_hr"):
-        hr_steps = _krea_hr_steps(payload) if arch == "krea" else max(8, steps // 2)
-        total += hr_steps * per_step
+        total += _hr_steps_for(payload, arch) * per_step
     return int(max(180, min(1800, total)))
 
 
@@ -1102,7 +1144,8 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
     enable_hr = bool(payload.get("enable_hr")) and endpoint == "txt2img"
     hr_scale = max(1.0, min(4.0, float(payload.get("hr_scale") or 1.25)))
     hr_denoise = max(0.0, min(1.0, float(payload.get("denoising_strength") or 0.4)))
-    hr_steps = max(4, int(payload.get("hr_second_pass_steps") or max(8, steps // 2)))
+    hr_steps = _hr_steps_for(payload, arch)
+    second_seed = _second_pass_seed(payload, seed)
     denoise = max(0.0, min(1.0, float(payload.get("denoising_strength") or 0.55))) \
         if endpoint == "img2img" else 1.0
     # 局部重绘：噪声只铺在蒙版里，所以 denoise 低于 0.75 时蒙版内也几乎不动，
@@ -1111,15 +1154,15 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
         denoise = max(0.75, denoise)
     resize_mode = int(payload.get("resize_mode") or 0)
 
-    # 16 的倍数（Anima/Qwen-Image VAE）；SDXL 用 8 的倍数。
+    # 16 的倍数（Anima/Qwen-Image VAE）；SDXL/MOSS 用 8 的倍数。
     # 局部重绘例外：蒙版是按前端画布尺寸画的，这里一旦对齐宽度就会和蒙版错位，
     # 前端已经把画布对齐到 16 的倍数了，直接采信即可。
-    multiple = 16 if arch in ("anima", "zimage") else 8
-    if not (endpoint == "img2img" and payload.get("_mask_uploaded")):
-        width = max(multiple, (width // multiple) * multiple)
-        height = max(multiple, (height // multiple) * multiple)
-    hr_w = int(round(width * hr_scale / multiple) * multiple)
-    hr_h = int(round(height * hr_scale / multiple) * multiple)
+    width, height, hr_w, hr_h, multiple = _hr_dimensions(payload, arch)
+    if endpoint == "img2img" and payload.get("_mask_uploaded"):
+        width, height = int(payload.get("width") or 1024), int(payload.get("height") or 1024)
+    if bool(payload.get("enable_hr")) and endpoint != "txt2img":
+        # 前端与 build_graph 都只在 txt2img 下允许 Hires；这里仍按未放大尺寸构图。
+        hr_w, hr_h = width, height
 
     graph = {}
     if arch in ("anima", "zimage"):
@@ -1176,7 +1219,7 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
                     graph, ["10", 0], vae_link, hr_w, hr_h, method, 11, 12, 13,
                     model_name=(method if mode == "model" else None))
             graph["14"] = {"class_type": "KSampler", "inputs": {
-                "model": model_link, "seed": seed, "steps": hr_steps, "cfg": cfg,
+                "model": model_link, "seed": second_seed, "steps": hr_steps, "cfg": cfg,
                 "sampler_name": sampler, "scheduler": scheduler,
                 "positive": ["5", 0], "negative": ["6", 0],
                 "latent_image": hr_latent, "denoise": hr_denoise}}
@@ -1248,7 +1291,7 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
                     graph, ["10", 0], vae_link, hr_w, hr_h, method, 11, 12, 13,
                     model_name=(method if mode == "model" else None))
             graph["14"] = {"class_type": "KSampler", "inputs": {
-                "model": model_link, "seed": seed, "steps": hr_steps, "cfg": cfg,
+                "model": model_link, "seed": second_seed, "steps": hr_steps, "cfg": cfg,
                 "sampler_name": sampler, "scheduler": scheduler,
                 "positive": ["5", 0], "negative": ["6", 0],
                 "latent_image": hr_latent, "denoise": hr_denoise}}
@@ -1318,16 +1361,14 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
             "latent_image": latent_link, "denoise": denoise}}
         final_latent = ["10", 0]
         if enable_hr:
-            # Krea 二采步数与前端 buildRequest / _timeout_for 共用 _krea_hr_steps：
-            # 8 步→4、16/20 步→8，显式 hr_second_pass_steps 优先。
-            hr_steps = _krea_hr_steps(payload)
+            # 二采步数来自 _hr_steps_for（构图/超时/info 唯一真源）。
             # 像素二采：4 通道 latent 走 LatentUpscaleBy 也行，但像素路径更可控。
             # Krea 默认 lanczos；只有用户明确选了本地超分模型才真跑模型补细节。
             hr_latent = _hires_pixel_chain(
                 graph, ["10", 0], vae_link, hr_w, hr_h, "lanczos", 11, 12, 13,
                 model_name=_hires_model_name(payload.get("hr_upscaler")))
             graph["14"] = {"class_type": "KSampler", "inputs": {
-                "model": model_link, "seed": seed, "steps": hr_steps, "cfg": cfg,
+                "model": model_link, "seed": second_seed, "steps": hr_steps, "cfg": cfg,
                 # 二采固定 euler + simple：这是 Krea 官方两段式（krea2-combo）
                 # 的低噪重绘配方——4 步、denoise 0.3，只在已有结构上补细节。
                 # 低步数 + 低 denoise 下换别的采样器 sigma 曲线容易把画面糊掉。
@@ -1389,7 +1430,7 @@ def build_graph(endpoint, payload, model=None, seed=0, uploaded=None, arch=None)
                 graph, ["7", 0], vae_link, hr_w, hr_h, method, 8, 9, 10,
                 model_name=(method if mode == "model" else None))
         graph["11"] = {"class_type": "KSampler", "inputs": {
-            "model": model_link, "seed": seed, "steps": hr_steps, "cfg": cfg,
+            "model": model_link, "seed": second_seed, "steps": hr_steps, "cfg": cfg,
             "sampler_name": sampler, "scheduler": scheduler,
             "positive": ["2", 0], "negative": ["3", 0],
             "latent_image": hr_latent, "denoise": hr_denoise}}
@@ -1678,17 +1719,22 @@ def generate(endpoint, payload, timeout=None):
         elif uploaded_refs and not os.path.isfile(os.path.join(LORA_DIR, KREA_STYLE_LORA)):
             degradations.append("缺少 krea2_style_reference LoRA，风格参考图未生效")
 
+    # Krea 风格参考分支不走 Hires：显式降级而非静默丢二采（E2 契约）。
+    enable_hr = bool(payload.get("enable_hr")) and endpoint == "txt2img"
+    hr_active = enable_hr
+    if arch == "krea" and enable_hr:
+        style_files = [n for n in (payload.get("_style_ref_uploaded") or []) if n][:3]
+        if style_files and os.path.isfile(os.path.join(LORA_DIR, KREA_STYLE_LORA)):
+            hr_active = False
+            degradations.append("Krea 风格参考与 Hires 二采不可同开，本次未执行二采")
     # infotext 里要写用户真正选的放大算法名（模型名 / Lanczos），不是内部模式串。
-    hr_mode, _method = _hr_mode(payload.get("hr_upscaler")) if payload.get("enable_hr") else ("-", "")
-    hr_label = str(payload.get("hr_upscaler") or "Lanczos") if payload.get("enable_hr") else "-"
+    hr_mode, _method = _hr_mode(payload.get("hr_upscaler")) if enable_hr else ("-", "")
+    hr_label = str(payload.get("hr_upscaler") or "Lanczos") if enable_hr else "-"
     limit = timeout or _timeout_for(payload, arch)
     images, seeds, infotexts, fragmented = [], [], [], []
-    width = int(payload.get("width") or 1024)
-    height = int(payload.get("height") or 1024)
-    if payload.get("enable_hr") and endpoint == "txt2img":
-        scale = float(payload.get("hr_scale") or 1.25)
-        width = int(width * scale)
-        height = int(height * scale)
+    base_w, base_h, hr_w, hr_h, _multiple = _hr_dimensions(payload, arch)
+    width, height = (hr_w, hr_h) if enable_hr else (base_w, base_h)
+    hr_steps_actual = _hr_steps_for(payload, arch) if hr_active else 0
 
     def _compose(seed_value):
         """按 seed 组装工作流，并挂上可选的跳步缓存（主跑与重抽共用）。"""
@@ -1795,6 +1841,10 @@ def generate(endpoint, payload, timeout=None):
         "degradations": degradations,
         "vae": vae_used,
         "sd_model_checkpoint": _stem(model), "arch": arch, "hires_upscaler": hr_mode,
+        "hr_steps_actual": hr_steps_actual,
+        "hr_w": hr_w if enable_hr else width,
+        "hr_h": hr_h if enable_hr else height,
+        "second_pass_seed": _second_pass_seed(payload, seeds[0]) if hr_active else None,
     }
     return {"images": images, "info": json.dumps(info, ensure_ascii=False), "parameters": {}}
 
