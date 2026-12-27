@@ -2829,6 +2829,28 @@ PROMPT_LLM_FIDELITY_RULES_MOSS = PROMPT_LLM_FIDELITY_RULES.replace(
     "Open the paragraph by naming the subject (adult woman, adult man, or couple) with age, hair, eyes and clothing or nudity state;",
 )
 
+# ---- MOSS -> Krea2 链式工作流（C0 自动构图 / C1 反推改写）----
+# 用现有 CPU Qwen3.5-4B 文本层，不新增模型。输出必须是可编辑草稿，不直接盲跑。
+CHAIN_PLAN_SYSTEM = """You plan a MOSS-Image layout from a user's Chinese or English idea.
+
+Return ONLY a JSON object with this exact shape:
+{"boxes":[{"x0":10,"y0":10,"x1":55,"y1":90,"caption":"中文或英文短描述","label":"character|object|text"}],"characters":["候选角色名"],"note":""}
+
+Rules:
+- 1 to 3 boxes. Coordinates MUST be 0-100 percentages (NOT pixels), left-top to right-bottom; x0 < x1 and y0 < y1.
+- Only describe people/objects explicitly present in the Idea. Never invent a second person, props, clothing or text.
+- Keep each caption concise (under 24 words), in the same language as the Idea.
+- "characters" must contain ONLY exact names copied from the Candidate Characters list, at most 2; use [] if none fit. They are visual identity references for the described subject, not extra people added to the scene.
+- No markdown fences, no commentary, no @box syntax."""
+
+CHAIN_REVERSE_SYSTEM = """You turn WD14 image tags plus the original idea into a Krea 2 generation prompt.
+
+Reply with ONE flowing English paragraph of 70-140 words and nothing else.
+- Describe one frozen frame: subject and age band, appearance, expression, clothing, pose, relative position in the frame, foreground/background, camera distance, light direction, color palette, art style.
+- Keep the composition and every concrete detail from the tags and the original idea. Never swap roles or positions.
+- Never output a comma-separated tag list, a "Tags:" line, booru syntax, markdown, bullets, or commentary.
+- Do not invent props, extra people, camera angles or events that are absent from the tags and idea."""
+
 # nsfw / explicit 档专用。只放开用户明确写出的成人内容，不允许自行加戏。
 PROMPT_LLM_ADULT_RULES = """Adult rating: {rating}. The user is an adult requesting consensual adult content between adults.
 - Do not censor, sanitize, euphemize, soften or fade to black. Write nudity and sexual acts directly with standard Danbooru wording when the Idea asks for them.
@@ -5188,6 +5210,118 @@ def generate_prompt_llm(idea, model, arch, style, retry=False, rating="auto"):
     return finished
 
 
+def _chain_parse_plan(raw, allowed_chars, width=1024, height=1024, max_boxes=3):
+    """解析 4B 输出的布局 JSON；任何异常都降级为无框，不让坏坐标进 MOSS。"""
+    text = str(raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return {"boxes": [], "box_lines": [], "characters": [], "note": "自动构图解析失败，已回退无框自由文本", "degraded": True}
+    try:
+        obj = json.loads(text[start:end + 1])
+    except (ValueError, TypeError):
+        return {"boxes": [], "box_lines": [], "characters": [], "note": "自动构图解析失败，已回退无框自由文本", "degraded": True}
+    boxes, lines, notes = [], [], []
+    for item in (obj.get("boxes") if isinstance(obj, dict) else None) or []:
+        if not isinstance(item, dict) or len(boxes) >= max_boxes:
+            continue
+        caption = str(item.get("caption") or "").strip()[:180]
+        if not caption:
+            continue
+        try:
+            coords = [float(item.get(k, -1)) for k in ("x0", "y0", "x1", "y1")]
+        except (TypeError, ValueError):
+            continue
+        # 4B 偶尔按像素而非百分比给坐标（Canvas 512 时出 x1=200）：按比例归一化。
+        if any(c > 100 for c in coords):
+            coords = [coords[0] / max(1, width) * 100, coords[1] / max(1, height) * 100,
+                      coords[2] / max(1, width) * 100, coords[3] / max(1, height) * 100]
+        coords = [max(0.0, min(100.0, c)) for c in coords]
+        if coords[2] - coords[0] < 5 or coords[3] - coords[1] < 5:
+            continue
+        label = str(item.get("label") or "object").strip().lower()
+        if label in ("person", "girl", "woman", "man", "character", "role"):
+            label = "character"
+        elif label == "text":
+            label = "text"
+        else:
+            label = "object"
+        rounded = [int(round(c)) for c in coords]
+        boxes.append({"x0": rounded[0], "y0": rounded[1], "x1": rounded[2], "y1": rounded[3],
+                      "caption": caption, "label": label})
+        lines.append("@box %d,%d,%d,%d | %s" % (rounded[0], rounded[1], rounded[2], rounded[3], caption))
+    if not boxes:
+        notes.append("没有解析出合法布局框，已回退无框自由文本")
+    picked = []
+    for name in (obj.get("characters") if isinstance(obj, dict) else None) or []:
+        name = str(name or "").strip()
+        if name in allowed_chars and name not in picked and len(picked) < 2:
+            picked.append(name)
+    return {"boxes": boxes, "box_lines": lines, "characters": picked,
+            "note": "；".join(notes) or str(obj.get("note") or "")[:200],
+            "degraded": not boxes}
+
+
+def _chain_plan(idea, candidates=None, width=1024, height=1024):
+    """创意 -> @box 布局草稿 + 角色候选；返回可编辑草稿，不自动提交生成。"""
+    PROMPT_LLM["last_used"] = time.time()
+    if not ensure_prompt_llm():
+        raise RuntimeError(PROMPT_LLM.get("last_error") or "提示词模型没有启动成功")
+    allowed = []
+    for item in (candidates or [])[:40]:
+        if isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+        else:
+            name = str(item or "").strip()
+        if name and name not in allowed:
+            allowed.append(name)
+    user = (
+        "Canvas: %dx%d\nCandidate Characters (pick exact names only, or none): %s\n\nIdea:\n%s"
+        % (int(width), int(height), ", ".join(allowed) or "(none)", str(idea).strip())
+    )
+    started = time.time()
+    raw = _llm_chat(CHAIN_PLAN_SYSTEM, user, 0.3, 400)
+    result = _chain_parse_plan(raw, set(allowed), width, height)
+    if not result["boxes"]:
+        log.warning("chain plan retry after invalid layout: %s", str(raw)[:300])
+        reminder = ("\n\nReturn ONLY a JSON object. Coordinates x0,y0,x1,y1 MUST be integers 0-100 "
+                    "(percentage, never pixels). Use label 'character' or 'object'.")
+        raw = _llm_chat(CHAIN_PLAN_SYSTEM, user + reminder, 0.2, 400)
+        retry = _chain_parse_plan(raw, set(allowed), width, height)
+        if retry["boxes"]:
+            result = retry
+    result["elapsed"] = round((time.time() - started) * 1000)
+    return result
+
+
+def _chain_reverse(blob, idea="", box_lines=None):
+    """WD14 标签 + Qwen3.5-4B 改写成 Krea2 英文自然段（轻量反推，零新增模型）。"""
+    detected = interrogate.interrogate(blob, general_th=0.30, character_th=0.80, limit=60)
+    tag_list = [t["tag"] for t in detected.get("tags", []) if isinstance(t, dict) and t.get("tag")]
+    PROMPT_LLM["last_used"] = time.time()
+    if not ensure_prompt_llm():
+        raise RuntimeError(PROMPT_LLM.get("last_error") or "提示词模型没有启动成功")
+    user = (
+        "WD14 tags:\n%s\n\nOriginal idea:\n%s\n\nMOSS layout:\n%s"
+        % (", ".join(tag_list[:60]), str(idea or "").strip()[:600],
+           "\n".join(box_lines or [])[:600] or "(none)")
+    )
+    started = time.time()
+    raw = _llm_chat(CHAIN_REVERSE_SYSTEM + "\n\n" + PROMPT_LLM_FIDELITY_RULES_KREA, user, 0.4, 320)
+    prompt = _strip_think(str(raw or "")).strip()
+    prompt = re.sub(r"^(?:Tags?:|Caption:)\s*", "", prompt, flags=re.I)
+    degraded = not prompt or len(prompt) < 40
+    if degraded:
+        prompt = " ".join(tag_list[:32]) or str(idea or "").strip()
+    return {
+        "prompt": prompt,
+        "tags": tag_list,
+        "engine": "wd14+qwen4" if not degraded else "wd14-only",
+        "degraded": degraded,
+        "elapsed": round((time.time() - started) * 1000),
+    }
+
+
 def _list_model_files(dirs, exts=(".safetensors", ".ckpt", ".pt")):
     seen = set()
     found = []
@@ -5700,6 +5834,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/local/interrogate":
             self._interrogate()
+            return
+        if path == "/local/chain/plan":
+            self._chain_plan_http()
+            return
+        if path == "/local/chain/reverse":
+            self._chain_reverse_http()
             return
         if path == "/api/prompt/expand":
             self._prompt_ai()
@@ -6733,6 +6873,82 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("interrogate failed: %s", exc)
             self._send(502, json.dumps({"detail": "图反推失败：%s" % exc}, ensure_ascii=False).encode("utf-8"),
                        "application/json; charset=utf-8")
+            return
+        self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    # ---- 链式工作流：自动构图 / 标签反推改写（CPU 4B，不占显存）
+    def _read_chain_json(self, max_bytes=2 * 1024 * 1024):
+        if not self._origin_ok():
+            self._send(403, b'{"detail":"Forbidden"}')
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > max_bytes:
+            self.close_connection = True
+            self._send(400, json.dumps({"detail": "请求体为空或过大"}, ensure_ascii=False).encode("utf-8"))
+            return None
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send(400, json.dumps({"detail": "参数不是合法 JSON"}, ensure_ascii=False).encode("utf-8"))
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _chain_plan_http(self):
+        data = self._read_chain_json()
+        if data is None:
+            return
+        idea = str(data.get("idea") or "").strip()
+        if not idea or len(idea) > 1200:
+            self._send(400, '{"detail":"请输入 1200 字以内的画面想法"}'.encode("utf-8"))
+            return
+        try:
+            width = max(256, min(2048, int(data.get("width") or 1024)))
+            height = max(256, min(2048, int(data.get("height") or 1024)))
+        except (TypeError, ValueError):
+            width = height = 1024
+        try:
+            result = _chain_plan(idea, data.get("candidates"), width, height)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("chain plan failed: %s", exc)
+            self._send(502, json.dumps({"detail": "自动构图失败：%s" % exc}, ensure_ascii=False).encode("utf-8"))
+            return
+        self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    def _chain_reverse_http(self):
+        data = self._read_chain_json(max_bytes=48 * 1024 * 1024)
+        if data is None:
+            return
+        blob = b""
+        rel = str(data.get("path") or "").strip()
+        if rel:
+            full, _rel = safe_image_path(rel)
+            if not full or not os.path.isfile(full):
+                self._send(404, json.dumps({"detail": "图片不存在"}, ensure_ascii=False).encode("utf-8"))
+                return
+            try:
+                with open(full, "rb") as handle:
+                    blob = handle.read()
+            except OSError as exc:
+                self._send(500, json.dumps({"detail": "读取图片失败：%s" % exc}, ensure_ascii=False).encode("utf-8"))
+                return
+        else:
+            blob = _b64_bytes(data.get("image"))
+        if not blob:
+            self._send(400, json.dumps({"detail": "缺少图片"}, ensure_ascii=False).encode("utf-8"))
+            return
+        box_lines = data.get("box_lines") or []
+        if isinstance(box_lines, str):
+            box_lines = [box_lines]
+        try:
+            result = _chain_reverse(blob, str(data.get("idea") or ""), box_lines[:3])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("chain reverse failed: %s", exc)
+            self._send(502, json.dumps({"detail": "图反推失败：%s" % exc}, ensure_ascii=False).encode("utf-8"))
             return
         self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")

@@ -3943,3 +3943,35 @@ mdui-menu-item:not(:defined) {
   border-top: 1px solid rgb(var(--mdui-color-outline-variant) / .6);
   color: rgb(var(--mdui-color-primary));
 }
+
+/* ---- MOSS → Krea2 链式双模二采 ---- */
+.chain-dialog::part(panel) { width: min(760px, calc(100vw - 32px)); max-width: 760px; max-height: calc(100dvh - 48px); }
+.chain-body { display: flex; flex-direction: column; gap: var(--sp-4); overflow-x: hidden; }
+.chain-label { font-size: var(--fs-xs); color: rgb(var(--mdui-color-on-surface-variant)); }
+.chain-textarea {
+  width: 100%; box-sizing: border-box; resize: vertical; padding: 10px 12px;
+  border: 1px solid rgb(var(--mdui-color-outline-variant));
+  border-radius: var(--r-md, 10px);
+  background: rgb(var(--mdui-color-surface-container-high));
+  color: rgb(var(--mdui-color-on-surface));
+  font: inherit; font-size: var(--fs-sm, 13px); line-height: 1.6;
+}
+.chain-mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.chain-toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.chain-toolbar .text-link[disabled] { opacity: .45; pointer-events: none; }
+.chain-chars { font-size: var(--fs-xs); color: rgb(var(--mdui-color-primary)); }
+.chain-progress { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-xs); color: rgb(var(--mdui-color-on-surface-variant)); }
+.chain-progress[hidden], .chain-chars[hidden] { display: none !important; }
+.chain-previews { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
+.chain-previews figure { margin: 0; text-align: center; }
+.chain-previews img {
+  display: block; width: 100%; max-height: 30vh; object-fit: contain;
+  border-radius: var(--r-md, 10px);
+  background: rgb(var(--mdui-color-surface-container-high));
+}
+.chain-previews img[hidden] { display: none; }
+.chain-previews figcaption { margin-top: 6px; font-size: var(--fs-xs); color: rgb(var(--mdui-color-on-surface-variant)); }
+@media (max-width: 640px) {
+  .chain-previews { grid-template-columns: 1fr; }
+  .chain-dialog::part(panel) { width: calc(100vw - 20px); }
+}

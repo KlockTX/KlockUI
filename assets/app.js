@@ -427,7 +427,15 @@
     translateSwitch: $("#translateSwitch"), promptDraftConfirm: $("#promptDraftConfirm"),
     paramFold: $("#paramFold"), paramCard: $(".param-card"), paramBody: $("#paramBody"),
     interrogateBtn: $("#interrogateBtn"), interrogateFile: $("#interrogateFile"),
-    upscaleSave: $("#upscaleSave"), upscaleExport: $("#upscaleExport"), closeUpscale: $("#closeUpscale")
+    upscaleSave: $("#upscaleSave"), upscaleExport: $("#upscaleExport"), closeUpscale: $("#closeUpscale"),
+    chainBtn: $("#chainBtn"), chainDialog: $("#chainDialog"), chainIdea: $("#chainIdea"),
+    chainBoxDraft: $("#chainBoxDraft"), chainChars: $("#chainChars"),
+    chainPlanBtn: $("#chainPlanBtn"), chainRunBtn: $("#chainRunBtn"),
+    chainReroll1Btn: $("#chainReroll1Btn"), chainReroll2Btn: $("#chainReroll2Btn"),
+    chainProgress: $("#chainProgress"), chainProgressBar: $("#chainProgressBar"),
+    chainStatus: $("#chainStatus"), chainStage1Img: $("#chainStage1Img"),
+    chainStage2Img: $("#chainStage2Img"), chainStage1Meta: $("#chainStage1Meta"),
+    chainStage2Meta: $("#chainStage2Meta"), chainNote: $("#chainNote"), closeChain: $("#closeChain")
   };
 
   // 远程访问时“打开本机文件夹”没有意义，隐藏入口；服务端也会拒绝。
@@ -501,6 +509,7 @@
     vaeOptions: [],
     upscalerOptions: [],
     interrogating: false,
+    chain: { running: false, planning: false, boxes: [], characters: [], degradations: [], stage1: null, stage2: null },
     translateEnabled: true,
     loraCategory: "all",
     loraQuery: "",
@@ -3657,6 +3666,232 @@
       }
       if (el.interrogateFile) el.interrogateFile.value = "";
     }
+  }
+
+  // ---- MOSS → Krea2 链式双模二采（C0 自动构图 / C1 反推 / C2 串联 / C3 独立重抽）
+  const CHAIN_STAGE1_STEPS = 25;
+  const CHAIN_STAGE2_DENOISE = 0.45;
+
+  function chainModelFor(arch) {
+    const models = Array.isArray(state.models) ? state.models : [];
+    const ofArch = models.filter((m) => profileForModel(m.value).arch === arch);
+    return (ofArch.find((m) => !/turbo|noct/i.test(m.value)) || ofArch[0] || {}).value || "";
+  }
+
+  function chainCandidatePool() {
+    const lib = characterLibrary();
+    const out = [];
+    for (const group of (lib?.groups || [])) {
+      for (const row of (group.tags || [])) {
+        if (!Array.isArray(row) || !row[1]) continue;
+        out.push({ name: String(row[1]), tags: String(row[0] || "") });
+        if (out.length >= 40) return out;
+      }
+    }
+    return out;
+  }
+
+  function chainSetStatus(text, pct = 0) {
+    if (!el.chainProgress) return;
+    el.chainProgress.hidden = !text;
+    if (el.chainStatus) el.chainStatus.textContent = text || "";
+    if (el.chainProgressBar) el.chainProgressBar.value = pct;
+  }
+
+  function chainNoteText(extra) {
+    const notes = [];
+    if (extra) notes.push(extra);
+    for (const stage of [state.chain.stage1, state.chain.stage2]) {
+      for (const d of (stage?.info?.degradations || [])) {
+        if (!notes.includes(d)) notes.push(d);
+      }
+    }
+    if (el.chainNote) el.chainNote.textContent = notes.length
+      ? "本次降级：" + notes.join("；")
+      : "反推使用本地 WD14 + Qwen3.5-4B 文本改写；MOSS 与 Krea2 不会同时驻留显存。阶段稿均写入作品库，不覆盖历史。";
+  }
+
+  function chainRecord(b64, seed, endpoint, cfg, info, record) {
+    const actual = imageSizeFromBase64(b64);
+    return {
+      id: "c" + Date.now().toString(36) + "-" + seed,
+      url: URL.createObjectURL(blobFromBase64(b64)),
+      seed, mode: endpoint,
+      steps: cfg.steps, cfg: cfg.cfg,
+      finalWidth: actual?.width || cfg.width,
+      finalHeight: actual?.height || cfg.height,
+      totalElapsed: 0, batchIndex: 1, batchTotal: 1,
+      denoise: cfg.denoise || 0, interrupted: false,
+      hires: false, config: { ...cfg, mode: endpoint },
+      createdAt: Date.now(),
+      galleryPath: record?.path || "",
+      galleryName: record?.path ? String(record.path).split("/").pop() : "",
+      persistedId: record?.id || "",
+      kind: "generate"
+    };
+  }
+
+  async function chainGenerateStage(endpoint, payload, label) {
+    chainSetStatus(label + "…", 30);
+    const result = await runQueuedGeneration({ endpoint, payload });
+    const data = result.response || {};
+    if (!Array.isArray(data.images) || !data.images.length) throw new Error(label + "没有返回图片");
+    let info = {};
+    try { info = typeof data.info === "string" ? JSON.parse(data.info) : (data.info || {}); } catch { info = {}; }
+    const record = (result.history || [])[0] || null;
+    chainSetStatus(label + "完成", 100);
+    return { b64: String(data.images[0]), info, record, seed: payload.seed };
+  }
+
+  async function chainRunStage1(seed) {
+    const moss = chainModelFor("moss");
+    if (!moss) throw new Error("没有可用的 MOSS 底模");
+    const cfg = currentConfig();
+    const width = Math.max(512, Math.min(1024, Math.round((Number(cfg.width) || 768) / 16) * 16));
+    const height = Math.max(512, Math.min(1024, Math.round((Number(cfg.height) || 768) / 16) * 16));
+    const idea = el.chainIdea.value.trim();
+    const boxDraft = el.chainBoxDraft.value.trim();
+    const prompt = boxDraft && !idea.includes(boxDraft) ? `${idea}\n${boxDraft}` : (idea || boxDraft);
+    if (!prompt) throw new Error("先写画面想法或布局草稿");
+    const payload = {
+      prompt, negative_prompt: "",
+      steps: CHAIN_STAGE1_STEPS, cfg_scale: 2.5,
+      width, height, sampler_name: "ER SDE", scheduler: "Simple",
+      seed, batch_size: 1, n_iter: 1, send_images: true, save_images: true,
+      override_settings: { sd_model_checkpoint: moss }
+    };
+    const out = await chainGenerateStage("txt2img", payload, "MOSS 构图和布局");
+    const item = chainRecord(out.b64, out.seed, "txt2img",
+      { steps: payload.steps, cfg: payload.cfg_scale, width, height, denoise: 0 }, out.info, out.record);
+    addHistory([item]);
+    state.chain.stage1 = {
+      b64: out.b64, seed: out.seed, prompt, boxLines: boxDraft.split("\n").filter((l) => l.includes("@box")),
+      width, height, info: out.info
+    };
+    if (el.chainStage1Img) { el.chainStage1Img.src = item.url; el.chainStage1Img.hidden = false; }
+    if (el.chainStage1Meta) el.chainStage1Meta.textContent = `构图稿（MOSS · seed ${out.seed}）`;
+    return state.chain.stage1;
+  }
+
+  async function chainRunStage2(seed) {
+    const stage1 = state.chain.stage1;
+    if (!stage1) throw new Error("先完成 MOSS 构图稿");
+    const krea = chainModelFor("krea");
+    if (!krea) throw new Error("没有可用的 Krea2 底模");
+    chainSetStatus("WD14 + 4B 反推改写…", 20);
+    let rev;
+    try {
+      const res = await fetch("/local/chain/reverse", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: "data:image/png;base64," + stage1.b64,
+          idea: el.chainIdea.value.trim(), box_lines: stage1.boxLines })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+      rev = body;
+    } catch (err) {
+      logChainFallback("反推失败，改用原想法：" + (err?.message || "未知错误"));
+      rev = { prompt: el.chainIdea.value.trim() || stage1.prompt, degraded: true };
+    }
+    if (rev.degraded) logChainFallback("反推降级为标签/原文，未生成完整改写段落");
+    const payload = {
+      prompt: rev.prompt, negative_prompt: "",
+      steps: 8, cfg_scale: 1.0,
+      width: stage1.width, height: stage1.height,
+      sampler_name: "Euler", scheduler: "Simple",
+      denoising_strength: CHAIN_STAGE2_DENOISE,
+      init_images: [stage1.b64],
+      seed, batch_size: 1, n_iter: 1, send_images: true, save_images: true,
+      override_settings: { sd_model_checkpoint: krea, img2img_fix_steps: true }
+    };
+    const out = await chainGenerateStage("img2img", payload, "Krea2 精修");
+    const item = chainRecord(out.b64, out.seed, "img2img",
+      { steps: payload.steps, cfg: payload.cfg_scale, width: payload.width,
+        height: payload.height, denoise: CHAIN_STAGE2_DENOISE }, out.info, out.record);
+    addHistory([item]);
+    state.chain.stage2 = { b64: out.b64, seed: out.seed, prompt: rev.prompt, info: out.info };
+    if (el.chainStage2Img) { el.chainStage2Img.src = item.url; el.chainStage2Img.hidden = false; }
+    if (el.chainStage2Meta) el.chainStage2Meta.textContent = `精修稿（Krea2 · seed ${out.seed}）`;
+    chainNoteText(rev.degraded ? "反推已降级" : "");
+    showResult(item);
+    return state.chain.stage2;
+  }
+
+  function logChainFallback(msg) {
+    state.chain.degradations = state.chain.degradations || [];
+    if (!state.chain.degradations.includes(msg)) state.chain.degradations.push(msg);
+    chainNoteText(msg);
+  }
+
+  async function chainExecute({ reroll = "" } = {}) {
+    if (state.chain.running) return;
+    if (reroll === "stage2" && !state.chain.stage1) return;
+    state.chain.running = true;
+    state.chain.degradations = [];
+    if (el.chainRunBtn) el.chainRunBtn.disabled = true;
+    if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = true;
+    if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = true;
+    const seed1 = Math.floor(Math.random() * 2 ** 31 - 1);
+    const seed2 = Math.floor(Math.random() * 2 ** 31 - 1);
+    try {
+      await refreshQueueBadge();
+      if (reroll !== "stage2") await chainRunStage1(seed1);
+      await chainRunStage2(seed2);
+      snack(reroll === "stage2" ? "精修稿已重抽，构图稿未变" : "双模二采完成");
+    } catch (err) {
+      chainSetStatus("");
+      snack("链式生成失败：" + (err?.message || "未知错误"), { bad: true });
+    } finally {
+      state.chain.running = false;
+      if (el.chainRunBtn) el.chainRunBtn.disabled = false;
+      if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
+      if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !state.chain.stage1;
+      refreshQueueBadge();
+    }
+  }
+
+  async function chainPlan() {
+    if (state.chain.planning) return;
+    const idea = el.chainIdea.value.trim();
+    if (!idea) { snack("先写一句画面想法", { bad: true }); return; }
+    state.chain.planning = true;
+    if (el.chainPlanBtn) el.chainPlanBtn.loading = true;
+    chainSetStatus("4B 正在规划构图与角色…", 20);
+    try {
+      const cfg = currentConfig();
+      const res = await fetch("/local/chain/plan", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idea, candidates: chainCandidatePool(),
+          width: Number(cfg.width) || 768, height: Number(cfg.height) || 768 })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      state.chain.boxes = Array.isArray(data.boxes) ? data.boxes : [];
+      state.chain.characters = Array.isArray(data.characters) ? data.characters : [];
+      el.chainBoxDraft.value = (data.box_lines || []).join("\n");
+      const names = state.chain.characters;
+      if (el.chainChars) {
+        el.chainChars.hidden = !names.length;
+        el.chainChars.textContent = names.length ? "角色选配：" + names.join("、") : "";
+      }
+      chainNoteText(data.note || "");
+      snack(data.degraded ? (data.note || "未生成合法布局框，请手填 @box 或直接生成")
+        : `生成 ${(data.box_lines || []).length} 个布局框，可编辑后确认`);
+    } catch (err) {
+      chainSetStatus("");
+      snack("自动构图失败：" + (err?.message || "未知错误"), { bad: true });
+    } finally {
+      state.chain.planning = false;
+      if (el.chainPlanBtn) el.chainPlanBtn.loading = false;
+    }
+  }
+
+  function openChainDialog() {
+    if (!el.chainDialog) return;
+    if (el.chainIdea && !el.chainIdea.value.trim()) el.chainIdea.value = el.prompt.value.trim();
+    if (el.chainReroll1Btn) el.chainReroll1Btn.disabled = !state.chain.stage1;
+    if (el.chainReroll2Btn) el.chainReroll2Btn.disabled = !state.chain.stage1;
+    el.chainDialog.open = true;
   }
 
   async function convertPromptToEnglish({ retry = false, announce = false, collapse = false, pendingConfirm = false } = {}) {
@@ -10754,6 +10989,12 @@
       const file = el.interrogateFile.files && el.interrogateFile.files[0];
       if (file) interrogateFromFile(file);
     });
+    el.chainBtn?.addEventListener("click", openChainDialog);
+    el.closeChain?.addEventListener("click", () => { el.chainDialog.open = false; });
+    el.chainPlanBtn?.addEventListener("click", () => chainPlan());
+    el.chainRunBtn?.addEventListener("click", () => chainExecute());
+    el.chainReroll1Btn?.addEventListener("click", () => chainExecute({ reroll: "stage1" }));
+    el.chainReroll2Btn?.addEventListener("click", () => chainExecute({ reroll: "stage2" }));
     el.openNegativeInspiration.addEventListener("click", openNegativeInspiration);
     el.railToggle.addEventListener("click", () => {
       const collapsed = !el.recipeSection.classList.contains("is-collapsed");

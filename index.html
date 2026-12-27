@@ -20,7 +20,7 @@
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/assets/klockui.ico" sizes="any">
 <link rel="stylesheet" href="/vendor/mdui.css">
-<link rel="stylesheet" href="/assets/app.css?v=20261227workflow">
+<link rel="stylesheet" href="/assets/app.css?v=20261227chain">
 </head>
 <body data-mode="txt2img">
 <a class="skip-link" href="#promptCard">跳到画面描述</a>
@@ -211,6 +211,7 @@
             <button class="text-link prompt-draft-open" id="promptDraftOpen" type="button" hidden><span class="icon" data-icon="sparkles"></span>英文预览</button>
             <button class="text-link" id="promptHistoryBtn" type="button" title="最近用过的提示词"><span class="icon" data-icon="history"></span>历史</button>
             <button class="text-link" id="promptConvertBtn" type="button" title="把输入框里的中文描述转成当前模型的英文提示词"><span class="icon" data-icon="sparkles"></span>转写预览</button>
+            <button class="text-link" id="chainBtn" type="button" title="MOSS 自动构图 → 反推改写 → Krea2 精修，构图与精修可独立重抽"><span class="icon" data-icon="layers"></span>链式生成</button>
           </div>
         </div>
         <p class="helper helper-tip" id="mossLayoutHint" hidden>预设：点分类切换，点词条追加到提示词（可跨分类叠加，再点一次取消）。布局：点「布局框」插入 <code>@box x0,y0,x1,y1 | 描述</code>，坐标是 0–100 百分比（左上→右下）；切到别的模型会自动忽略这些行。</p>
@@ -1084,6 +1085,34 @@
   <mdui-button slot="action" variant="text" id="closeQueue">关闭</mdui-button>
 </mdui-dialog>
 
+<mdui-dialog id="chainDialog" class="large-dialog chain-dialog" close-on-esc close-on-overlay-click>
+  <span slot="headline">MOSS → Krea2 双模二采</span>
+  <span slot="description">自动构图与角色选配只出草稿，确认后 MOSS 出构图、WD14+4B 反推、Krea2 精修；两阶段可独立重抽。</span>
+  <div class="chain-body">
+    <label class="chain-label" for="chainIdea">画面想法</label>
+    <textarea id="chainIdea" class="chain-textarea" rows="3" spellcheck="false" placeholder="一句话描述你想画的画面…"></textarea>
+    <div class="chain-toolbar">
+      <button class="text-link is-primary" id="chainPlanBtn" type="button">自动构图 + 选角</button>
+      <button class="text-link" id="chainRunBtn" type="button">开始双模二采</button>
+      <button class="text-link" id="chainReroll1Btn" type="button" disabled>重抽构图</button>
+      <button class="text-link" id="chainReroll2Btn" type="button" disabled>重抽精修</button>
+    </div>
+    <label class="chain-label" for="chainBoxDraft">布局草稿（可编辑，@box x0,y0,x1,y1 | 描述）</label>
+    <textarea id="chainBoxDraft" class="chain-textarea chain-mono" rows="4" spellcheck="false" placeholder="点「自动构图 + 选角」生成，或直接手填 @box 行"></textarea>
+    <div class="chain-chars" id="chainChars" hidden></div>
+    <div class="chain-progress" id="chainProgress" hidden>
+      <mdui-linear-progress id="chainProgressBar" max="100"></mdui-linear-progress>
+      <span id="chainStatus"></span>
+    </div>
+    <div class="chain-previews">
+      <figure><img id="chainStage1Img" alt="MOSS 构图稿" hidden><figcaption id="chainStage1Meta">构图稿（MOSS）</figcaption></figure>
+      <figure><img id="chainStage2Img" alt="Krea2 精修稿" hidden><figcaption id="chainStage2Meta">精修稿（Krea2）</figcaption></figure>
+    </div>
+    <p class="helper" id="chainNote">反推使用本地 WD14 + Qwen3.5-4B 文本改写；MOSS 与 Krea2 不会同时驻留显存。阶段稿均写入作品库，不覆盖历史。</p>
+  </div>
+  <mdui-button slot="action" variant="text" id="closeChain">关闭</mdui-button>
+</mdui-dialog>
+
 <mdui-dialog id="upscaleDialog" class="medium-dialog upscale-dialog" close-on-esc close-on-overlay-click>
   <span slot="headline">无损放大</span>
   <span slot="description" id="upscaleDesc">选算法 → 开始放大 → 满意再保存。保存与导出都写入出图目录。</span>
@@ -1169,11 +1198,11 @@
 </mdui-dialog>
 
 <script src="/vendor/mdui.global.js"></script>
-<script src="/assets/artists.js?v=20261227workflow"></script>
-<script src="/assets/characters.js?v=20261227workflow"></script>
-<script src="/assets/characters-normal.js?v=20261227workflow"></script>
-<script src="/assets/data.js?v=20261227workflow"></script>
-<script src="/assets/ui.js?v=20261227workflow"></script>
-<script src="/assets/app.js?v=20261227workflow"></script>
+<script src="/assets/artists.js?v=20261227chain"></script>
+<script src="/assets/characters.js?v=20261227chain"></script>
+<script src="/assets/characters-normal.js?v=20261227chain"></script>
+<script src="/assets/data.js?v=20261227chain"></script>
+<script src="/assets/ui.js?v=20261227chain"></script>
+<script src="/assets/app.js?v=20261227chain"></script>
 </body>
 </html>
