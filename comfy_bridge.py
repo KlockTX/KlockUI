@@ -1583,7 +1583,9 @@ def _fragmentation_score(data):
                     merged[-1] = x
                 continue
             merged.append(x)
-        if len(merged) < 2:
+        # 至少需要 3 条接缝（2 个间隔）才能判断"等距"；只有 2 条强竖边时
+        # 任意间距都会被当 uniform=1，把带店门/窗框的正常照片误判成条带废图。
+        if len(merged) < 3:
             return 0.0
         gaps = [merged[i + 1] - merged[i] for i in range(len(merged) - 1)]
         gmean = sum(gaps) / len(gaps)
