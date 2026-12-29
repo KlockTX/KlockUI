@@ -12135,10 +12135,12 @@
     refreshStatus();
     loadModels({ silent: true });
     loadLoras({ silent: true });
-    setInterval(() => {
+    const statusPollTick = () => {
       refreshStatus();
       refreshQueueBadge();
-    }, 6000);
+      setTimeout(statusPollTick, state.online ? 6000 : 1500);
+    };
+    setTimeout(statusPollTick, 1500);
 
     // 只读调试入口：仅供本地自动化验收读取内部状态，不属于公开 API。
     window.__klockui = {
